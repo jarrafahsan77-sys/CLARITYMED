@@ -1,0 +1,110 @@
+{
+  "entities": {
+    "UserConsentProfile": {
+      "title": "User Consent Profile",
+      "description": "Stores explicit patient storage consent status and timestamps for a verified Google-authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "storageConsentGranted": {
+          "type": "boolean",
+          "description": "Whether the user consented to saving health assessment reports"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when consent profile was created"
+        },
+        "consentUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest consent update"
+        }
+      },
+      "required": [
+        "uid",
+        "storageConsentGranted",
+        "createdAt",
+        "consentUpdatedAt"
+      ]
+    },
+    "HealthReport": {
+      "title": "Personal Health Report",
+      "description": "A user-consented health assessment input and evidence-grounded research report.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Report document ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Report summary title",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "regionLabel": {
+          "type": "string",
+          "description": "Selected primary body region label",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "subLocationLabel": {
+          "type": "string",
+          "description": "Selected specific body sub-location label",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when report was saved"
+        },
+        "assessmentInput": {
+          "type": "object",
+          "description": "Structured patient assessment context and symptoms map"
+        },
+        "researchReport": {
+          "type": "object",
+          "description": "Structured AI + PubMed/MedlinePlus research report map"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "title",
+        "regionLabel",
+        "subLocationLabel",
+        "createdAt",
+        "assessmentInput",
+        "researchReport"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserConsentProfile" },
+      "description": "Private user consent profile isolated strictly to the authenticated owner."
+    },
+    "/users/{userId}/healthReports/{reportId}": {
+      "schema": { "$ref": "#/entities/HealthReport" },
+      "description": "Private consented personal health reports owned by the user."
+    }
+  }
+}

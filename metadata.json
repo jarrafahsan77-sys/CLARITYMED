@@ -1,0 +1,6 @@
+{
+  "name": "ClarityMed",
+  "description": "Lightweight, evidence-grounded AI health information and symptom research assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
