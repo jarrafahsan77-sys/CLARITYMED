@@ -1,5 +1,9 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { StoredHealthReport } from '../types/health';
+import {
+  MedicalResearchReport,
+  PatientAssessmentInput,
+  StoredHealthReport,
+} from '../types/health';
 
 function cleanEnvVal(val: unknown): string {
   const s = typeof val === 'string' ? val.trim() : '';
@@ -10,10 +14,31 @@ let runtimeSupabaseUrl = cleanEnvVal(import.meta.env?.VITE_SUPABASE_URL);
 let runtimeSupabaseAnonKey = cleanEnvVal(import.meta.env?.VITE_SUPABASE_ANON_KEY);
 
 const LOCAL_REPORTS_KEY_PREFIX = 'claritymed_reports_v1_';
+const WORKSPACE_KEY_PREFIX = 'claritymed_workspace_v1_';
+const ACTIVE_GUEST_SESSION_KEY = 'claritymed_active_guest_v1';
+
+export type PersistableWorkspaceScreen =
+  | 'body'
+  | 'patient'
+  | 'results'
+  | 'report'
+  | 'history';
+
+export interface UserWorkspaceSnapshot {
+  screen: PersistableWorkspaceScreen;
+  input: PatientAssessmentInput;
+  activeReport: MedicalResearchReport | null;
+  activeEntry: StoredHealthReport | null;
+}
 
 function getScopedLocalStorageKey(userId?: string): string {
   const cleanId = (userId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
   return cleanId ? `${LOCAL_REPORTS_KEY_PREFIX}${cleanId}` : '';
+}
+
+function getScopedWorkspaceKey(userId?: string): string {
+  const cleanId = (userId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return cleanId ? `${WORKSPACE_KEY_PREFIX}${cleanId}` : '';
 }
 
 let supabaseInstance: SupabaseClient | null = null;
@@ -269,5 +294,77 @@ export async function deleteSingleReport(params: {
         .eq('id', params.id)
         .eq('user_id', params.userId);
     }
+  }
+}
+
+export function setGuestSessionActive(active: boolean): void {
+  try {
+    if (active) {
+      window.localStorage.setItem(ACTIVE_GUEST_SESSION_KEY, '1');
+    } else {
+      window.localStorage.removeItem(ACTIVE_GUEST_SESSION_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isGuestSessionActive(): boolean {
+  try {
+    return window.localStorage.getItem(ACTIVE_GUEST_SESSION_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveUserWorkspaceSnapshot(
+  userId: string,
+  snapshot: UserWorkspaceSnapshot
+): void {
+  const key = getScopedWorkspaceKey(userId);
+  if (!key) return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(snapshot));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadUserWorkspaceSnapshot(
+  userId: string
+): UserWorkspaceSnapshot | null {
+  const key = getScopedWorkspaceKey(userId);
+  if (!key) return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UserWorkspaceSnapshot> | null;
+    if (!parsed || !parsed.input || !parsed.screen) return null;
+    const validScreens = new Set<PersistableWorkspaceScreen>([
+      'body',
+      'patient',
+      'results',
+      'report',
+      'history',
+    ]);
+    if (!validScreens.has(parsed.screen)) return null;
+    return {
+      screen: parsed.screen,
+      input: parsed.input,
+      activeReport: parsed.activeReport ?? null,
+      activeEntry: parsed.activeEntry ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearUserWorkspaceSnapshot(userId?: string): void {
+  const key = getScopedWorkspaceKey(userId);
+  if (!key) return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
   }
 }

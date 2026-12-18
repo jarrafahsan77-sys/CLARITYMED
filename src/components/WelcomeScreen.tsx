@@ -2,7 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { ArrowRight, BookOpen, Lock, Moon, ShieldAlert, Sun } from 'lucide-react';
 import { BackendCapabilities } from '../types/health';
 import { signInWithGoogleOAuth } from '../lib/supabase';
-import { isFirebaseConfigured, signInWithFirebaseGoogle } from '../lib/firebase';
+import {
+  getFirebaseAuthorizedDomainsUrl,
+  isFirebaseConfigured,
+  signInWithFirebaseGoogle,
+} from '../lib/firebase';
 
 interface WelcomeScreenProps {
   capabilities: BackendCapabilities;
@@ -18,6 +22,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   onStartGuestSession,
 }) => {
   const [oauthError, setOauthError] = useState<string | null>(null);
+  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
   const [isRedirecting, setIsRedirecting] = useState(false);
 
   const firebaseReady =
@@ -76,6 +81,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
   const handleGoogleLogin = async () => {
     setOauthError(null);
+    setUnauthorizedHost(null);
     setIsRedirecting(true);
 
     if (firebaseReady) {
@@ -83,6 +89,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       setIsRedirecting(false);
       if (!result.ok) {
         setOauthError(result.error || 'Unable to sign in with Google.');
+        if (result.unauthorizedHost) {
+          setUnauthorizedHost(result.unauthorizedHost);
+        }
       }
       return;
     }
@@ -263,10 +272,27 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               {oauthError && (
                 <div
                   role="status"
-                  className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 text-xs text-slate-700 dark:text-slate-300 leading-relaxed"
+                  className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 text-xs text-slate-700 dark:text-slate-300 leading-relaxed space-y-2"
                 >
-                  <strong className="text-slate-900 dark:text-white">Sign-in notice: </strong>
-                  {oauthError}
+                  <div>
+                    <strong className="text-slate-900 dark:text-white">Sign-in notice: </strong>
+                    {oauthError}
+                  </div>
+                  {unauthorizedHost && (
+                    <div className="pt-1 border-t border-sky-200/70 dark:border-sky-800/70 flex flex-col gap-1">
+                      <span className="font-mono text-[11px] bg-white dark:bg-slate-900 px-2 py-1 rounded border border-sky-200 dark:border-sky-800 select-all text-slate-900 dark:text-slate-100">
+                        {unauthorizedHost}
+                      </span>
+                      <a
+                        href={getFirebaseAuthorizedDomainsUrl()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-sky-700 dark:text-sky-300 font-semibold underline hover:text-sky-800 dark:hover:text-sky-200"
+                      >
+                        Open Firebase Authorized Domains Settings →
+                      </a>
+                    </div>
+                  )}
                 </div>
               )}
 

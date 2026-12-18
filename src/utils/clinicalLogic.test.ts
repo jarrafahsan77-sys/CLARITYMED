@@ -3286,6 +3286,56 @@ test('isFirebaseConfigured initializes from provisioned firebase-applet-config.j
   assert.equal(isFirebaseConfigured(), true);
 });
 
+test('user workspace snapshots and guest session persistence stay isolated per userId across reloads', async () => {
+  const {
+    clearUserWorkspaceSnapshot,
+    isGuestSessionActive,
+    loadUserWorkspaceSnapshot,
+    saveUserWorkspaceSnapshot,
+    setGuestSessionActive,
+  } = await import('../lib/supabase');
+
+  const store = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  };
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window: unknown }).window = { localStorage: mockLocalStorage };
+
+  try {
+    setGuestSessionActive(true);
+    assert.equal(isGuestSessionActive(), true);
+
+    const draftInput = { ...createFictionalTestCase(), storageConsent: true };
+    saveUserWorkspaceSnapshot('user-alpha', {
+      screen: 'patient',
+      input: draftInput,
+      activeReport: null,
+      activeEntry: null,
+    });
+
+    assert.equal(loadUserWorkspaceSnapshot('user-alpha')?.screen, 'patient');
+    assert.equal(loadUserWorkspaceSnapshot('user-beta'), null);
+
+    clearUserWorkspaceSnapshot('user-alpha');
+    setGuestSessionActive(false);
+    assert.equal(loadUserWorkspaceSnapshot('user-alpha'), null);
+    assert.equal(isGuestSessionActive(), false);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window: unknown }).window = prevWindow;
+    }
+  }
+});
+
 
 
 

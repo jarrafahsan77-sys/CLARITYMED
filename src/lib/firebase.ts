@@ -1,10 +1,12 @@
 import { getApps, initializeApp } from 'firebase/app';
 import type { FirebaseApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   deleteUser,
   getAuth,
   GoogleAuthProvider,
   reauthenticateWithPopup,
+  setPersistence,
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
@@ -91,6 +93,9 @@ function ensureFirebaseInitialized(): boolean {
   }
   if (!auth) {
     auth = getAuth(app);
+    setPersistence(auth, browserLocalPersistence).catch(() => {
+      // Ignore persistence fallback errors in restricted contexts
+    });
   }
   return true;
 }
@@ -177,9 +182,15 @@ if (isFirebaseConfigured()) {
   testConnection();
 }
 
+export function getFirebaseAuthorizedDomainsUrl(): string {
+  const projectId = resolvedFirebaseConfig.projectId || 'gen-lang-client-0669151659';
+  return `https://console.firebase.google.com/project/${projectId}/authentication/settings`;
+}
+
 export async function signInWithFirebaseGoogle(): Promise<{
   ok: boolean;
   error?: string;
+  unauthorizedHost?: string;
 }> {
   if (!isFirebaseConfigured() || !auth) {
     return {
@@ -189,6 +200,9 @@ export async function signInWithFirebaseGoogle(): Promise<{
     };
   }
   try {
+    await setPersistence(auth, browserLocalPersistence).catch(() => {
+      // Proceed even if storage partition limits persistence mode
+    });
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     await signInWithPopup(auth, provider);
@@ -198,6 +212,15 @@ export async function signInWithFirebaseGoogle(): Promise<{
       error instanceof Error ? error.message : 'Google Sign-In failed.';
     if (msg.includes('popup-closed-by-user')) {
       return { ok: false, error: 'Sign-in window was closed before completing.' };
+    }
+    if (msg.includes('unauthorized-domain')) {
+      const host =
+        typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return {
+        ok: false,
+        unauthorizedHost: host,
+        error: `Domain "${host}" must be added to Firebase Authorized domains before Google Sign-In can run from this host.`,
+      };
     }
     return { ok: false, error: msg };
   }
@@ -257,8 +280,13 @@ export async function saveHealthReportToFirestore(
     entry.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) ||
     `report_${Date.now()}`;
   const reportPath = `users/${userId}/healthReports/${safeReportId}`;
+  const reportRef = doc(db, 'users', userId, 'healthReports', safeReportId);
   try {
-    await setDoc(doc(db, 'users', userId, 'healthReports', safeReportId), {
+    const existingReport = await getDoc(reportRef);
+    if (existingReport.exists()) {
+      return;
+    }
+    await setDoc(reportRef, {
       id: safeReportId,
       userId,
       title: (entry.title || 'Health Assessment').slice(0, 200),

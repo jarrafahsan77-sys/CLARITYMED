@@ -946,9 +946,9 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
               className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed cursor-pointer"
             >
               <strong className="text-slate-900 dark:text-white">
-                Save my Personal Health Report automatically after review (optional):
+                Auto-save my Personal Health Report to my account history:
               </strong>{' '}
-              Without this checked, your report stays in active session memory unless you click &ldquo;Close &amp; Save to History&rdquo; on the results screen. Your name and email are never sent to external research searches.
+              Recommended so your assessment and results stay saved if you leave or reload this page (you can delete any report anytime). Without this checked, your report stays in active session memory unless you click &ldquo;Close &amp; Save to History&rdquo;. Your name and email are never sent to external research searches.
             </label>
           </div>
         </section>

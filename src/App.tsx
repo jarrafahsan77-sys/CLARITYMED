@@ -15,13 +15,19 @@ import {
   signOutFirebase,
 } from './lib/firebase';
 import {
+  clearUserWorkspaceSnapshot,
   configureSupabaseRuntime,
   deleteAllStoredReportsAndAccount,
   deleteSingleReport,
   fetchCloudReports,
   getSupabaseClient,
+  isGuestSessionActive,
   loadLocalReports,
+  loadUserWorkspaceSnapshot,
+  PersistableWorkspaceScreen,
   saveHealthReport,
+  saveUserWorkspaceSnapshot,
+  setGuestSessionActive,
   signOutSupabase,
 } from './lib/supabase';
 import {
@@ -91,7 +97,7 @@ function createEmptyAssessmentInput(): PatientAssessmentInput {
     medications: '',
     familyHistory: '',
     conditionsAndAllergies: '',
-    storageConsent: false,
+    storageConsent: true,
   };
 }
 
@@ -104,6 +110,7 @@ export default function App() {
   });
 
   const [session, setSession] = useState<AuthSession | null>(null);
+  const [authInitializing, setAuthInitializing] = useState<boolean>(true);
   const [screen, setScreen] = useState<AppScreen>('welcome');
 
   const [input, setInput] = useState<PatientAssessmentInput>(() =>
@@ -140,6 +147,36 @@ export default function App() {
     let active = true;
     let unsubscribe: (() => void) | undefined;
     let firebaseListenerAttached = false;
+    const initTimeout = window.setTimeout(() => {
+      if (active) setAuthInitializing(false);
+    }, 2000);
+
+    const restoreSavedGuestSession = () => {
+      if (!active || !isGuestSessionActive()) return false;
+      const guestId = 'guest-session';
+      const restoredWorkspace = loadUserWorkspaceSnapshot(guestId);
+      setSession({
+        mode: 'local_preview',
+        userId: guestId,
+        displayName: 'Guest Patient',
+      });
+      setSavedEntries(loadLocalReports(guestId));
+      if (restoredWorkspace) {
+        setInput(restoredWorkspace.input);
+        setActiveReport(restoredWorkspace.activeReport);
+        setActiveEntry(restoredWorkspace.activeEntry);
+        const safeScreen =
+          (restoredWorkspace.screen === 'results' ||
+            restoredWorkspace.screen === 'report') &&
+          !restoredWorkspace.activeReport
+            ? 'history'
+            : restoredWorkspace.screen;
+        setScreen(safeScreen);
+      } else {
+        setScreen((prev) => (prev === 'welcome' ? 'body' : prev));
+      }
+      return true;
+    };
 
     const attachFirebaseAuth = (): boolean => {
       if (firebaseListenerAttached || !isFirebaseConfigured() || !auth) {
@@ -149,7 +186,9 @@ export default function App() {
       let lastLoadedUid: string | null = null;
       unsubscribe = onAuthStateChanged(auth, (user) => {
         if (!active) return;
+        window.clearTimeout(initTimeout);
         if (user) {
+          setGuestSessionActive(false);
           const switchedAccount = lastLoadedUid !== user.uid;
           lastLoadedUid = user.uid;
           const nextSession: AuthSession = {
@@ -159,14 +198,31 @@ export default function App() {
             email: user.email || undefined,
           };
           setSession(nextSession);
-          setScreen((prev) => (prev === 'welcome' ? 'body' : prev));
           if (switchedAccount) {
             // Isolate newly authenticated account immediately from any previous session data
             setSavedEntries([]);
-            setActiveReport(null);
-            setActiveEntry(null);
-            setInput(createEmptyAssessmentInput());
+            const savedWorkspace = loadUserWorkspaceSnapshot(user.uid);
+            if (savedWorkspace) {
+              setInput(savedWorkspace.input);
+              setActiveReport(savedWorkspace.activeReport);
+              setActiveEntry(savedWorkspace.activeEntry);
+              const safeScreen =
+                (savedWorkspace.screen === 'results' ||
+                  savedWorkspace.screen === 'report') &&
+                !savedWorkspace.activeReport
+                  ? 'history'
+                  : savedWorkspace.screen;
+              setScreen(safeScreen);
+            } else {
+              setActiveReport(null);
+              setActiveEntry(null);
+              setInput(createEmptyAssessmentInput());
+              setScreen('body');
+            }
+          } else {
+            setScreen((prev) => (prev === 'welcome' ? 'body' : prev));
           }
+          setAuthInitializing(false);
           fetchHealthReportsFromFirestore(user.uid)
             .then((rows) => {
               if (active && lastLoadedUid === user.uid) {
@@ -180,9 +236,10 @@ export default function App() {
               }
             });
         } else {
+          const wasSignedInCloud = lastLoadedUid !== null;
           lastLoadedUid = null;
           setSession((prev) => {
-            if (prev?.mode === 'firebase_google') {
+            if (prev?.mode === 'firebase_google' || wasSignedInCloud) {
               setSavedEntries([]);
               setActiveReport(null);
               setActiveEntry(null);
@@ -192,23 +249,34 @@ export default function App() {
             }
             return prev;
           });
+          if (!wasSignedInCloud) {
+            restoreSavedGuestSession();
+          }
+          setAuthInitializing(false);
         }
       });
       return true;
     };
 
-    attachFirebaseAuth();
+    const firebaseStarted = attachFirebaseAuth();
 
     const attachSupabaseAuth = () => {
       if (isFirebaseConfigured()) return;
       const client = getSupabaseClient();
-      if (!client || !active) return;
+      if (!client || !active) {
+        if (!firebaseStarted) {
+          restoreSavedGuestSession();
+          setAuthInitializing(false);
+        }
+        return;
+      }
       let lastSupabaseUid: string | null = null;
 
       const syncSupabaseAccount = (
         user: { id: string; email?: string; user_metadata?: Record<string, unknown> },
         accessToken?: string
       ) => {
+        setGuestSessionActive(false);
         const switchedAccount = lastSupabaseUid !== user.id;
         lastSupabaseUid = user.id;
         const nextSession: AuthSession = {
@@ -222,13 +290,30 @@ export default function App() {
           accessToken,
         };
         setSession(nextSession);
-        setScreen((prev) => (prev === 'welcome' ? 'body' : prev));
         if (switchedAccount) {
           setSavedEntries([]);
-          setActiveReport(null);
-          setActiveEntry(null);
-          setInput(createEmptyAssessmentInput());
+          const savedWorkspace = loadUserWorkspaceSnapshot(user.id);
+          if (savedWorkspace) {
+            setInput(savedWorkspace.input);
+            setActiveReport(savedWorkspace.activeReport);
+            setActiveEntry(savedWorkspace.activeEntry);
+            const safeScreen =
+              (savedWorkspace.screen === 'results' ||
+                savedWorkspace.screen === 'report') &&
+              !savedWorkspace.activeReport
+                ? 'history'
+                : savedWorkspace.screen;
+            setScreen(safeScreen);
+          } else {
+            setActiveReport(null);
+            setActiveEntry(null);
+            setInput(createEmptyAssessmentInput());
+            setScreen('body');
+          }
+        } else {
+          setScreen((prev) => (prev === 'welcome' ? 'body' : prev));
         }
+        setAuthInitializing(false);
         fetchCloudReports(user.id).then((rows) => {
           if (active && lastSupabaseUid === user.id) {
             setSavedEntries(rows);
@@ -237,9 +322,14 @@ export default function App() {
       };
 
       client.auth.getSession().then(({ data }) => {
+        if (!active) return;
+        window.clearTimeout(initTimeout);
         const user = data.session?.user;
-        if (user && active) {
+        if (user) {
           syncSupabaseAccount(user, data.session?.access_token);
+        } else {
+          restoreSavedGuestSession();
+          setAuthInitializing(false);
         }
       });
 
@@ -256,6 +346,7 @@ export default function App() {
             setActiveEntry(null);
             setInput(createEmptyAssessmentInput());
             setScreen('welcome');
+            setAuthInitializing(false);
           }
         }
       );
@@ -282,24 +373,47 @@ export default function App() {
 
     return () => {
       active = false;
+      window.clearTimeout(initTimeout);
       if (unsubscribe) unsubscribe();
     };
   }, []);
 
+  // Automatically save the active user's workspace (form progress, active report, screen) strictly scoped to their userId
+  useEffect(() => {
+    if (!session || authInitializing || screen === 'welcome') return;
+    const persistableScreen: PersistableWorkspaceScreen =
+      screen === 'loading' ? 'patient' : screen;
+    saveUserWorkspaceSnapshot(session.userId, {
+      screen: persistableScreen,
+      input,
+      activeReport,
+      activeEntry,
+    });
+  }, [session, authInitializing, screen, input, activeReport, activeEntry]);
+
   const handleStartGuestSession = () => {
     const guestId = 'guest-session';
+    setGuestSessionActive(true);
     setSession({
       mode: 'local_preview',
       userId: guestId,
       displayName: 'Guest Patient',
     });
-    setInput(createEmptyAssessmentInput());
-    setActiveReport(null);
-    setActiveEntry(null);
+    const restoredWorkspace = loadUserWorkspaceSnapshot(guestId);
+    if (restoredWorkspace) {
+      setInput(restoredWorkspace.input);
+      setActiveReport(restoredWorkspace.activeReport);
+      setActiveEntry(restoredWorkspace.activeEntry);
+      setScreen(restoredWorkspace.screen);
+    } else {
+      setInput(createEmptyAssessmentInput());
+      setActiveReport(null);
+      setActiveEntry(null);
+      setScreen('body');
+    }
     setSavedEntries(loadLocalReports(guestId));
     setValidationErrors([]);
     setResearchError(null);
-    setScreen('body');
   };
 
   const handleRegionChange = (region: BodyRegion) => {
@@ -380,6 +494,10 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    if (session?.userId) {
+      clearUserWorkspaceSnapshot(session.userId);
+    }
+    setGuestSessionActive(false);
     if (session?.mode === 'firebase_google') {
       await signOutFirebase();
     } else {
@@ -497,6 +615,8 @@ export default function App() {
     if (!session) {
       return { ok: false, message: 'No active session.' };
     }
+    clearUserWorkspaceSnapshot(session.userId);
+    setGuestSessionActive(false);
     if (session?.mode === 'firebase_google') {
       await deleteAllStoredReportsAndAccount({
         mode: 'local_preview',
@@ -541,7 +661,18 @@ export default function App() {
         onSignOut={handleSignOut}
       />
 
-      {screen === 'welcome' && (
+      {screen === 'welcome' && authInitializing && (
+        <main className="min-h-screen flex items-center justify-center px-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-6 py-5 shadow-sm text-center space-y-2 max-w-sm w-full">
+            <div className="w-7 h-7 mx-auto rounded-full border-2 border-sky-600 border-t-transparent animate-spin" />
+            <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+              Restoring your account and saved reports...
+            </p>
+          </div>
+        </main>
+      )}
+
+      {screen === 'welcome' && !authInitializing && (
         <WelcomeScreen
           capabilities={capabilities}
           theme={theme}
