@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Clock,
@@ -7,6 +7,7 @@ import {
   MapPin,
   Moon,
   Sun,
+  X,
 } from 'lucide-react';
 import { AuthSession } from '../types/health';
 
@@ -42,9 +43,25 @@ export const TopNav: React.FC<TopNavProps> = ({
   onStartNew,
   onSignOut,
 }) => {
+  const [confirmSignOutOpen, setConfirmSignOutOpen] = useState(false);
+
+  useEffect(() => {
+    if (!confirmSignOutOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setConfirmSignOutOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmSignOutOpen]);
+
   if (!session || currentScreen === 'welcome') {
     return null;
   }
+
+  const isCloudAccount =
+    session.mode === 'firebase_google' || session.mode === 'supabase_google';
 
   return (
     <>
@@ -174,7 +191,7 @@ export const TopNav: React.FC<TopNavProps> = ({
             </button>
             <button
               type="button"
-              onClick={onSignOut}
+              onClick={() => setConfirmSignOutOpen(true)}
               aria-label="Sign out"
               title="Sign out"
               className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
@@ -242,6 +259,75 @@ export const TopNav: React.FC<TopNavProps> = ({
           <span className="whitespace-nowrap">Report</span>
         </button>
       </nav>
+
+      {/* Sign-Out Confirmation Modal */}
+      {confirmSignOutOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="signout-dialog-title"
+          className="no-print fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-xs"
+          onClick={() => setConfirmSignOutOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 flex items-center justify-center text-amber-700 dark:text-amber-400 shrink-0">
+                  <LogOut className="w-4 h-4" />
+                </span>
+                <div>
+                  <h2
+                    id="signout-dialog-title"
+                    className="font-display text-base font-bold text-slate-900 dark:text-white"
+                  >
+                    Do you want to log out?
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
+                    {session.email || session.displayName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close confirmation"
+                onClick={() => setConfirmSignOutOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              {isCloudAccount
+                ? 'Your saved health reports will remain safely stored in your account for when you log back in.'
+                : 'Your saved guest reports remain stored on this device, while any unsaved in-progress form edits will be cleared.'}
+            </p>
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmSignOutOpen(false)}
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmSignOutOpen(false);
+                  onSignOut();
+                }}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-semibold transition-colors"
+              >
+                Log Out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 };
