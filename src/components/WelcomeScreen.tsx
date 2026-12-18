@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, BookOpen, Lock, Moon, ShieldAlert, Sun, UserCheck } from 'lucide-react';
+import { ArrowRight, BookOpen, Lock, Moon, ShieldAlert, Sun } from 'lucide-react';
 import { BackendCapabilities } from '../types/health';
 import { signInWithGoogleOAuth } from '../lib/supabase';
 import { isFirebaseConfigured, signInWithFirebaseGoogle } from '../lib/firebase';
@@ -8,19 +8,20 @@ interface WelcomeScreenProps {
   capabilities: BackendCapabilities;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
-  onContinuePreview: (loadFictionalSample: boolean) => void;
+  onStartGuestSession: () => void;
 }
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   capabilities,
   theme,
   onToggleTheme,
-  onContinuePreview,
+  onStartGuestSession,
 }) => {
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [isRedirecting, setIsRedirecting] = useState(false);
 
-  const firebaseReady = isFirebaseConfigured();
+  const firebaseReady =
+    isFirebaseConfigured() || Boolean(capabilities.firebaseConfigured);
 
   // Optional Google One-Tap initialization when a valid Google OAuth client ID is configured
   useEffect(() => {
@@ -83,6 +84,16 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       if (!result.ok) {
         setOauthError(result.error || 'Unable to sign in with Google.');
       }
+      return;
+    }
+
+    if (!capabilities.supabaseConfigured) {
+      setIsRedirecting(false);
+      const originUrl =
+        typeof window !== 'undefined' ? window.location.origin : '';
+      setOauthError(
+        `To enable Google Sign-In, add VITE_FIREBASE_API_KEY (for your Firebase project) or VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Settings > Secrets, enable Google under Authentication Providers, and allow ${originUrl || 'this app URL'} under Redirect / Authorized domains.`
+      );
       return;
     }
 
@@ -260,29 +271,19 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               )}
 
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-                {!firebaseReady && !capabilities.supabaseConfigured && (
-                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Explore the full body map, emergency screening, and live
-                    multi-source AI research engine in a private guest session:
-                  </p>
-                )}
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Begin a private health assessment immediately without signing in,
+                  or sign in with Google above to keep your personal report history
+                  isolated to your account:
+                </p>
 
                 <button
                   type="button"
-                  onClick={() => onContinuePreview(false)}
+                  onClick={onStartGuestSession}
                   className="w-full min-h-[46px] px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-sm font-semibold flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-sky-600"
                 >
-                  <span>Start Assessment Preview</span>
+                  <span>Start Health Assessment</span>
                   <ArrowRight className="w-4 h-4" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onContinuePreview(true)}
-                  className="w-full min-h-[44px] px-4 py-2 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100/80 dark:hover:bg-teal-900/50 text-teal-900 dark:text-teal-200 border border-teal-200 dark:border-teal-800 rounded-xl text-xs sm:text-sm font-medium flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-teal-600"
-                >
-                  <UserCheck className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                  <span>Load Fictional Patient Test Case</span>
                 </button>
               </div>
             </div>

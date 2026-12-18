@@ -10,7 +10,7 @@ create table if not exists public.user_consents (
 );
 
 create table if not exists public.health_reports (
-  id uuid primary key default gen_random_uuid(),
+  id text primary key,
   user_id uuid not null references auth.users(id) on delete cascade,
   title text not null,
   region_label text not null,
@@ -19,6 +19,9 @@ create table if not exists public.health_reports (
   research_report jsonb not null,
   created_at timestamptz not null default now()
 );
+
+create index if not exists idx_health_reports_user_created
+  on public.health_reports (user_id, created_at desc);
 
 alter table public.user_consents enable row level security;
 alter table public.health_reports enable row level security;

@@ -235,9 +235,11 @@ export interface AuthSession {
 
 export interface BackendCapabilities {
   geminiConfigured: boolean;
+  firebaseConfigured?: boolean;
   supabaseConfigured: boolean;
   googleOneTapConfigured: boolean;
   pubmedAvailable: boolean;
+  firebaseApiKey?: string;
   supabaseUrl?: string;
   supabaseAnonKey?: string;
   googleClientId?: string;

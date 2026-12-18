@@ -1,4 +1,5 @@
 import { getApps, initializeApp } from 'firebase/app';
+import type { FirebaseApp } from 'firebase/app';
 import {
   deleteUser,
   getAuth,
@@ -7,6 +8,7 @@ import {
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
+import type { Auth } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -24,6 +26,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import type { Firestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   MedicalResearchReport,
@@ -31,9 +34,79 @@ import type {
   StoredHealthReport,
 } from '../types/health';
 
-const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+function pickRealEnv(envVal: unknown, minLength = 1): string {
+  const s = typeof envVal === 'string' ? envVal.trim() : '';
+  if (!s || s === '42069' || s === 'undefined' || s === 'null' || s.length < minLength) {
+    return '';
+  }
+  return s;
+}
+
+const resolvedFirebaseConfig = {
+  ...firebaseConfig,
+  apiKey:
+    pickRealEnv(import.meta.env?.VITE_FIREBASE_API_KEY, 9) ||
+    firebaseConfig.apiKey ||
+    '',
+  projectId:
+    pickRealEnv(import.meta.env?.VITE_FIREBASE_PROJECT_ID) ||
+    firebaseConfig.projectId ||
+    '',
+  appId:
+    pickRealEnv(import.meta.env?.VITE_FIREBASE_APP_ID) ||
+    firebaseConfig.appId ||
+    '',
+  authDomain:
+    pickRealEnv(import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN) ||
+    firebaseConfig.authDomain ||
+    '',
+  firestoreDatabaseId:
+    pickRealEnv(import.meta.env?.VITE_FIREBASE_DATABASE_ID) ||
+    firebaseConfig.firestoreDatabaseId ||
+    '',
+};
+
+export function isFirebaseConfigured(): boolean {
+  return Boolean(
+    resolvedFirebaseConfig.projectId &&
+      resolvedFirebaseConfig.projectId !== 'remixed-project-id' &&
+      resolvedFirebaseConfig.apiKey &&
+      resolvedFirebaseConfig.apiKey.trim().length > 8
+  );
+}
+
+let app: FirebaseApp | null = null;
+export let db: Firestore | null = null;
+export let auth: Auth | null = null;
+
+function ensureFirebaseInitialized(): boolean {
+  if (!isFirebaseConfigured()) {
+    return false;
+  }
+  if (!app) {
+    app = getApps().length ? getApps()[0] : initializeApp(resolvedFirebaseConfig);
+  }
+  if (!db) {
+    db = getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId);
+  }
+  if (!auth) {
+    auth = getAuth(app);
+  }
+  return true;
+}
+
+export function configureFirebaseRuntime(apiKey?: string): boolean {
+  const cleanKey = apiKey?.trim() || '';
+  if (cleanKey.length > 8 && resolvedFirebaseConfig.apiKey !== cleanKey) {
+    resolvedFirebaseConfig.apiKey = cleanKey;
+    app = null;
+    db = null;
+    auth = null;
+  }
+  return ensureFirebaseInitialized();
+}
+
+ensureFirebaseInitialized();
 
 export enum OperationType {
   CREATE = 'create',
@@ -69,13 +142,13 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: auth?.currentUser?.uid,
+      email: auth?.currentUser?.email,
+      emailVerified: auth?.currentUser?.emailVerified,
+      isAnonymous: auth?.currentUser?.isAnonymous,
+      tenantId: auth?.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        auth?.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -88,6 +161,7 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (!db) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -99,22 +173,20 @@ async function testConnection() {
     }
   }
 }
-testConnection();
-
-export function isFirebaseConfigured(): boolean {
-  return Boolean(
-    firebaseConfig?.projectId &&
-      firebaseConfig.projectId !== 'remixed-project-id' &&
-      firebaseConfig.apiKey
-  );
+if (isFirebaseConfigured()) {
+  testConnection();
 }
 
 export async function signInWithFirebaseGoogle(): Promise<{
   ok: boolean;
   error?: string;
 }> {
-  if (!isFirebaseConfigured()) {
-    return { ok: false, error: 'Firebase configuration is missing.' };
+  if (!isFirebaseConfigured() || !auth) {
+    return {
+      ok: false,
+      error:
+        'Firebase sign-in requires VITE_FIREBASE_API_KEY in your environment settings, or continue with Start Health Assessment below.',
+    };
   }
   try {
     const provider = new GoogleAuthProvider();
@@ -132,7 +204,9 @@ export async function signInWithFirebaseGoogle(): Promise<{
 }
 
 export async function signOutFirebase(): Promise<void> {
-  await signOut(auth);
+  if (auth) {
+    await signOut(auth);
+  }
 }
 
 function stripUndefined<T>(value: T): T {
@@ -157,6 +231,7 @@ export async function saveHealthReportToFirestore(
   entry: StoredHealthReport,
   userId: string
 ): Promise<void> {
+  if (!db) return;
   const userPath = `users/${userId}`;
   const userRef = doc(db, 'users', userId);
   try {
@@ -201,6 +276,7 @@ export async function saveHealthReportToFirestore(
 export async function fetchHealthReportsFromFirestore(
   userId: string
 ): Promise<StoredHealthReport[]> {
+  if (!db) return [];
   const listPath = `users/${userId}/healthReports`;
   try {
     const q = query(
@@ -238,6 +314,7 @@ export async function deleteSingleReportFromFirestore(
   userId: string,
   reportId: string
 ): Promise<void> {
+  if (!db) return;
   const safeId = reportId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const reportPath = `users/${userId}/healthReports/${safeId}`;
   try {
@@ -250,6 +327,9 @@ export async function deleteSingleReportFromFirestore(
 export async function deleteAllFirebaseUserDataAndAccount(
   userId: string
 ): Promise<{ ok: boolean; message: string }> {
+  if (!db) {
+    return { ok: true, message: 'Local session cleared.' };
+  }
   const listPath = `users/${userId}/healthReports`;
   try {
     const q = query(
@@ -267,7 +347,7 @@ export async function deleteAllFirebaseUserDataAndAccount(
     handleFirestoreError(error, OperationType.DELETE, listPath);
   }
 
-  if (auth.currentUser) {
+  if (auth?.currentUser) {
     try {
       await deleteUser(auth.currentUser);
       return {

@@ -1,12 +1,20 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { StoredHealthReport } from '../types/health';
 
-let runtimeSupabaseUrl =
-  (import.meta.env.VITE_SUPABASE_URL as string | undefined) || '';
-let runtimeSupabaseAnonKey =
-  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || '';
+function cleanEnvVal(val: unknown): string {
+  const s = typeof val === 'string' ? val.trim() : '';
+  return s && s !== '42069' && s !== 'undefined' && s !== 'null' ? s : '';
+}
 
-const LOCAL_REPORTS_KEY = 'claritymed_consented_reports_v1';
+let runtimeSupabaseUrl = cleanEnvVal(import.meta.env?.VITE_SUPABASE_URL);
+let runtimeSupabaseAnonKey = cleanEnvVal(import.meta.env?.VITE_SUPABASE_ANON_KEY);
+
+const LOCAL_REPORTS_KEY_PREFIX = 'claritymed_reports_v1_';
+
+function getScopedLocalStorageKey(userId?: string): string {
+  const cleanId = (userId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return cleanId ? `${LOCAL_REPORTS_KEY_PREFIX}${cleanId}` : '';
+}
 
 let supabaseInstance: SupabaseClient | null = null;
 
@@ -85,58 +93,73 @@ export async function signOutSupabase(): Promise<void> {
 export async function saveHealthReport(
   entry: StoredHealthReport,
   userId?: string,
-  useCloud?: boolean
+  useCloud?: boolean,
+  forceSave = false
 ): Promise<{ savedLocation: 'supabase' | 'local' | 'ephemeral'; error?: string }> {
-  if (!entry.input.storageConsent) {
+  if (!entry.input.storageConsent && !forceSave) {
     return { savedLocation: 'ephemeral' };
   }
 
   if (useCloud && userId) {
     const client = getSupabaseClient();
     if (client) {
-      const { error: consentErr } = await client.from('user_consents').upsert({
-        user_id: userId,
-        storage_consent_granted: true,
-        consent_updated_at: new Date().toISOString(),
-      });
+      const { error: consentErr } = await client.from('user_consents').upsert(
+        {
+          user_id: userId,
+          storage_consent_granted: true,
+          consent_updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      );
 
-      const { error: reportErr } = await client.from('health_reports').insert({
-        id: entry.id,
-        user_id: userId,
-        title: entry.title,
-        region_label: entry.regionLabel,
-        sub_location_label: entry.subLocationLabel,
-        assessment_input: entry.input,
-        research_report: entry.report,
-        created_at: entry.createdAt,
-      });
+      const { error: reportErr } = await client.from('health_reports').upsert(
+        {
+          id: entry.id,
+          user_id: userId,
+          title: entry.title,
+          region_label: entry.regionLabel,
+          sub_location_label: entry.subLocationLabel,
+          assessment_input: entry.input,
+          research_report: entry.report,
+          created_at: entry.createdAt,
+        },
+        { onConflict: 'id' }
+      );
 
       if (!consentErr && !reportErr) {
         return { savedLocation: 'supabase' };
       }
       return {
-        savedLocation: 'local',
+        savedLocation: 'ephemeral',
         error: reportErr?.message || consentErr?.message,
       };
     }
   }
 
+  // Only persist to device-local scoped storage for non-cloud guest sessions
+  const storageKey = !useCloud ? getScopedLocalStorageKey(userId) : '';
+  if (!storageKey) {
+    return { savedLocation: 'ephemeral' };
+  }
+
   try {
-    const existing = loadLocalReports();
+    const existing = loadLocalReports(userId);
     const updated = [entry, ...existing.filter((item) => item.id !== entry.id)].slice(
       0,
       20
     );
-    window.localStorage.setItem(LOCAL_REPORTS_KEY, JSON.stringify(updated));
+    window.localStorage.setItem(storageKey, JSON.stringify(updated));
     return { savedLocation: 'local' };
   } catch {
     return { savedLocation: 'ephemeral' };
   }
 }
 
-export function loadLocalReports(): StoredHealthReport[] {
+export function loadLocalReports(userId?: string): StoredHealthReport[] {
+  const storageKey = getScopedLocalStorageKey(userId);
+  if (!storageKey) return [];
   try {
-    const raw = window.localStorage.getItem(LOCAL_REPORTS_KEY);
+    const raw = window.localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -173,12 +196,16 @@ export async function fetchCloudReports(
 
 export async function deleteAllStoredReportsAndAccount(params: {
   mode: 'supabase_google' | 'local_preview';
+  userId?: string;
   accessToken?: string;
 }): Promise<{ ok: boolean; message: string }> {
-  try {
-    window.localStorage.removeItem(LOCAL_REPORTS_KEY);
-  } catch {
-    // ignore storage errors
+  const storageKey = getScopedLocalStorageKey(params.userId);
+  if (storageKey) {
+    try {
+      window.localStorage.removeItem(storageKey);
+    } catch {
+      // ignore storage errors
+    }
   }
 
   if (params.mode === 'supabase_google' && params.accessToken) {
@@ -222,12 +249,15 @@ export async function deleteSingleReport(params: {
   userId?: string;
   useCloud?: boolean;
 }): Promise<void> {
-  try {
-    const existing = loadLocalReports();
-    const filtered = existing.filter((item) => item.id !== params.id);
-    window.localStorage.setItem(LOCAL_REPORTS_KEY, JSON.stringify(filtered));
-  } catch {
-    // ignore storage errors
+  const storageKey = getScopedLocalStorageKey(params.userId);
+  if (storageKey) {
+    try {
+      const existing = loadLocalReports(params.userId);
+      const filtered = existing.filter((item) => item.id !== params.id);
+      window.localStorage.setItem(storageKey, JSON.stringify(filtered));
+    } catch {
+      // ignore storage errors
+    }
   }
 
   if (params.useCloud && params.userId) {

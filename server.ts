@@ -4,7 +4,10 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { createClient } from '@supabase/supabase-js';
 import { evaluateEmergencySigns } from './src/utils/emergencyScreening.ts';
-import { runMedicalResearchPipeline } from './server/medicalResearch.ts';
+import {
+  normalizeClinicalInputPayload,
+  runMedicalResearchPipeline,
+} from './server/medicalResearch.ts';
 import type { AnonymizedClinicalInput } from './server/medicalResearch.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -24,12 +27,18 @@ function startServer() {
   // Service status and public client config endpoint (never exposes private keys)
   app.get('/api/health', (_req, res) => {
     const geminiKey = process.env.GEMINI_API_KEY;
+    const firebaseApiKey =
+      process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '';
     const supabaseUrl =
       process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '';
     const supabaseAnon =
       process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '';
     const googleClientId =
       process.env.VITE_GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || '';
+
+    const firebaseConfigured = Boolean(
+      firebaseApiKey && firebaseApiKey.trim().length > 8
+    );
 
     const supabaseConfigured = Boolean(
       supabaseUrl &&
@@ -47,9 +56,13 @@ function startServer() {
       geminiConfigured: Boolean(
         geminiKey && geminiKey !== 'MY_GEMINI_API_KEY' && geminiKey.trim().length > 8
       ),
+      firebaseConfigured,
       supabaseConfigured,
       googleOneTapConfigured,
       pubmedAvailable: true,
+      ...(firebaseConfigured
+        ? { firebaseApiKey: firebaseApiKey.trim() }
+        : {}),
       ...(supabaseConfigured
         ? { supabaseUrl: supabaseUrl.trim(), supabaseAnonKey: supabaseAnon.trim() }
         : {}),
@@ -64,108 +77,13 @@ function startServer() {
     try {
       const body = req.body as Partial<AnonymizedClinicalInput>;
 
-      if (
-        !body ||
-        typeof body.ageYears !== 'number' ||
-        typeof body.weightKg !== 'number' ||
-        typeof body.heightCm !== 'number' ||
-        typeof body.sleepHours !== 'number' ||
-        !body.region ||
-        !body.subLocationId ||
-        !Array.isArray(body.selectedSymptoms)
-      ) {
-        res.status(400).json({
-          error: 'Invalid or incomplete clinical assessment payload.',
-        });
+      const normalized = normalizeClinicalInputPayload(body);
+      if (!normalized.valid) {
+        res.status(400).json({ error: normalized.error });
         return;
       }
 
-      const validRegion =
-        body.region === 'head' ||
-        body.region === 'torso' ||
-        body.region === 'lower_body' ||
-        body.region === 'whole_body'
-          ? body.region
-          : 'head';
-
-      const validSex =
-        body.biologicalSex === 'male' ||
-        body.biologicalSex === 'female' ||
-        body.biologicalSex === 'prefer_not_to_say'
-          ? body.biologicalSex
-          : 'prefer_not_to_say';
-
-      const validOrgans = new Set([
-        'uterus',
-        'ovaries',
-        'cervix',
-        'vagina',
-        'penis',
-        'testicles',
-        'prostate',
-      ]);
-      const rawAnatomy = (body.anatomyStatus || {}) as Record<string, unknown>;
-      const anatomyStatus: AnonymizedClinicalInput['anatomyStatus'] = {};
-      for (const [organ, status] of Object.entries(rawAnatomy)) {
-        if (
-          validOrgans.has(organ) &&
-          (status === 'present' || status === 'absent' || status === 'not_sure')
-        ) {
-          anatomyStatus[organ as keyof typeof anatomyStatus] = status;
-        }
-      }
-
-      const rawRepro = (body.reproductiveHistory || {}) as Record<string, unknown>;
-      const reproductiveHistory: AnonymizedClinicalInput['reproductiveHistory'] = {
-        hasMenstrualPeriods:
-          rawRepro.hasMenstrualPeriods === 'yes' ||
-          rawRepro.hasMenstrualPeriods === 'no' ||
-          rawRepro.hasMenstrualPeriods === 'not_sure'
-            ? rawRepro.hasMenstrualPeriods
-            : '',
-        lastPeriodText: String(rawRepro.lastPeriodText || '').slice(0, 120),
-        pregnancyPossible:
-          rawRepro.pregnancyPossible === 'yes' ||
-          rawRepro.pregnancyPossible === 'no' ||
-          rawRepro.pregnancyPossible === 'not_sure' ||
-          rawRepro.pregnancyPossible === 'not_applicable'
-            ? rawRepro.pregnancyPossible
-            : '',
-        reproductiveOrGenderAffirmingSurgery: String(
-          rawRepro.reproductiveOrGenderAffirmingSurgery || ''
-        ).slice(0, 300),
-      };
-
-      const clinicalInput: AnonymizedClinicalInput = {
-        biologicalSex: validSex,
-        anatomyStatus,
-        reproductiveHistory,
-        anatomicalNotes: String(body.anatomicalNotes || '').slice(0, 400),
-        ageYears: Math.min(120, Math.max(1, body.ageYears)),
-        weightKg: Math.min(350, Math.max(10, body.weightKg)),
-        heightCm: Math.min(250, Math.max(50, body.heightCm)),
-        sleepHours: Math.min(24, Math.max(0, body.sleepHours)),
-        region: validRegion,
-        subLocationId: String(body.subLocationId).slice(0, 64),
-        subLocationLabel: String(body.subLocationLabel || body.subLocationId).slice(0, 100),
-        bodyView: body.bodyView === 'back' ? 'back' : 'front',
-        selectedSymptoms: body.selectedSymptoms
-          .slice(0, 20)
-          .map((s) => String(s).slice(0, 140)),
-        freeTextDescription: String(body.freeTextDescription || '').slice(0, 1500),
-        severity:
-          body.severity === 'mild' ||
-          body.severity === 'moderate' ||
-          body.severity === 'severe'
-            ? body.severity
-            : 'moderate',
-        onset: String(body.onset || '1_3_days').slice(0, 40),
-        symptomFrequency: String(body.symptomFrequency || '').slice(0, 120),
-        medicalHistory: String(body.medicalHistory || '').slice(0, 800),
-        medications: String(body.medications || '').slice(0, 500),
-        familyHistory: String(body.familyHistory || '').slice(0, 500),
-        conditionsAndAllergies: String(body.conditionsAndAllergies || '').slice(0, 800),
-      };
+      const clinicalInput = normalized.input;
 
       // Non-blocking acute indicator check runs alongside the full clinical pipeline
       const emergency = evaluateEmergencySigns({

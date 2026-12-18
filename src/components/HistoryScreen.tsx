@@ -95,10 +95,14 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex items-start gap-3">
         <Lock className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
         <div className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-          <strong className="text-slate-900 dark:text-white">Privacy protection active: </strong>
+          <strong className="text-slate-900 dark:text-white">
+            {session.mode === 'firebase_google' || session.mode === 'supabase_google'
+              ? `Account history (${session.email || session.displayName}): `
+              : 'Guest device session: '}
+          </strong>
           {session.mode === 'firebase_google' || session.mode === 'supabase_google'
-            ? 'Saved assessments are stored privately in your authenticated cloud account with strict owner-only access rules.'
-            : 'Assessments saved with consent or via "Close & Save to History" are stored locally in your browser and can be deleted anytime.'}
+            ? 'Showing only assessments saved to this signed-in account. Reports from other accounts or guest sessions are never mixed.'
+            : 'Assessments saved during this guest session are isolated to this browser and never mixed with signed-in accounts.'}
         </div>
       </section>
 

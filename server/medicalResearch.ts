@@ -1,5 +1,4 @@
 import { GoogleGenAI } from '@google/genai';
-import crypto from 'node:crypto';
 import type {
   AnatomyStatusMap,
   BiologicalSex,
@@ -49,6 +48,116 @@ export interface AnonymizedClinicalInput {
   familyHistory?: string;
 }
 
+export function normalizeClinicalInputPayload(
+  body: Partial<AnonymizedClinicalInput> | null | undefined
+): { valid: true; input: AnonymizedClinicalInput } | { valid: false; error: string } {
+  if (
+    !body ||
+    typeof body.ageYears !== 'number' ||
+    typeof body.weightKg !== 'number' ||
+    typeof body.heightCm !== 'number' ||
+    typeof body.sleepHours !== 'number' ||
+    !body.region ||
+    !body.subLocationId ||
+    !Array.isArray(body.selectedSymptoms)
+  ) {
+    return {
+      valid: false,
+      error: 'Invalid or incomplete clinical assessment payload.',
+    };
+  }
+
+  const validRegion: AnonymizedClinicalInput['region'] =
+    body.region === 'head' ||
+    body.region === 'torso' ||
+    body.region === 'lower_body' ||
+    body.region === 'whole_body'
+      ? body.region
+      : 'head';
+
+  const validSex: BiologicalSex =
+    body.biologicalSex === 'male' ||
+    body.biologicalSex === 'female' ||
+    body.biologicalSex === 'prefer_not_to_say'
+      ? body.biologicalSex
+      : 'prefer_not_to_say';
+
+  const validOrgans = new Set([
+    'uterus',
+    'ovaries',
+    'cervix',
+    'vagina',
+    'penis',
+    'testicles',
+    'prostate',
+  ]);
+  const rawAnatomy = (body.anatomyStatus || {}) as Record<string, unknown>;
+  const anatomyStatus: AnatomyStatusMap = {};
+  for (const [organ, status] of Object.entries(rawAnatomy)) {
+    if (
+      validOrgans.has(organ) &&
+      (status === 'present' || status === 'absent' || status === 'not_sure')
+    ) {
+      anatomyStatus[organ as keyof AnatomyStatusMap] = status;
+    }
+  }
+
+  const rawRepro = (body.reproductiveHistory || {}) as Record<string, unknown>;
+  const reproductiveHistory: ReproductiveHistoryInput = {
+    hasMenstrualPeriods:
+      rawRepro.hasMenstrualPeriods === 'yes' ||
+      rawRepro.hasMenstrualPeriods === 'no' ||
+      rawRepro.hasMenstrualPeriods === 'not_sure'
+        ? rawRepro.hasMenstrualPeriods
+        : '',
+    lastPeriodText: String(rawRepro.lastPeriodText || '').slice(0, 120),
+    pregnancyPossible:
+      rawRepro.pregnancyPossible === 'yes' ||
+      rawRepro.pregnancyPossible === 'no' ||
+      rawRepro.pregnancyPossible === 'not_sure' ||
+      rawRepro.pregnancyPossible === 'not_applicable'
+        ? rawRepro.pregnancyPossible
+        : '',
+    reproductiveOrGenderAffirmingSurgery: String(
+      rawRepro.reproductiveOrGenderAffirmingSurgery || ''
+    ).slice(0, 300),
+  };
+
+  return {
+    valid: true,
+    input: {
+      biologicalSex: validSex,
+      anatomyStatus,
+      reproductiveHistory,
+      anatomicalNotes: String(body.anatomicalNotes || '').slice(0, 400),
+      ageYears: Math.min(120, Math.max(1, body.ageYears)),
+      weightKg: Math.min(350, Math.max(10, body.weightKg)),
+      heightCm: Math.min(250, Math.max(50, body.heightCm)),
+      sleepHours: Math.min(24, Math.max(0, body.sleepHours)),
+      region: validRegion,
+      subLocationId: String(body.subLocationId).slice(0, 64),
+      subLocationLabel: String(body.subLocationLabel || body.subLocationId).slice(0, 100),
+      bodyView: body.bodyView === 'back' ? 'back' : 'front',
+      selectedSymptoms: body.selectedSymptoms
+        .slice(0, 20)
+        .map((s) => String(s).slice(0, 140)),
+      freeTextDescription: String(body.freeTextDescription || '').slice(0, 1500),
+      severity:
+        body.severity === 'mild' ||
+        body.severity === 'moderate' ||
+        body.severity === 'severe'
+          ? body.severity
+          : 'moderate',
+      onset: String(body.onset || '1_3_days').slice(0, 40),
+      symptomFrequency: String(body.symptomFrequency || '').slice(0, 120),
+      medicalHistory: String(body.medicalHistory || '').slice(0, 800),
+      medications: String(body.medications || '').slice(0, 500),
+      familyHistory: String(body.familyHistory || '').slice(0, 500),
+      conditionsAndAllergies: String(body.conditionsAndAllergies || '').slice(0, 800),
+    },
+  };
+}
+
 function decodeXmlEntities(text: string): string {
   return text
     .replace(/&lt;/g, '<')
@@ -87,29 +196,38 @@ function buildClinicalSearchTerms(
     .replace(/[^a-zA-Z0-9\s]/g, ' ')
     .trim();
 
+  const genericFillers = new Set([
+    'with', 'mild', 'moderate', 'severe', 'when', 'from', 'that', 'under',
+    'after', 'worse', 'better', 'started', 'feeling', 'around', 'having',
+    'getting', 'hours', 'days', 'weeks', 'months', 'years', 'today', 'none',
+    'daily', 'sometimes', 'often', 'other', 'symptom', 'symptoms', 'little',
+  ]);
+
   const symptomKeywords = input.selectedSymptoms
-    .slice(0, 4)
+    .slice(0, 5)
     .map((s) =>
       s
         .replace(/\(.*?\)/g, '')
         .replace(/[^a-zA-Z0-9\s]/g, ' ')
         .split(/\s+/)
-        .filter(
-          (w) =>
-            w.length > 3 &&
-            !['with', 'mild', 'when', 'from', 'that', 'under', 'after', 'worse'].includes(
-              w.toLowerCase()
-            )
-        )
+        .filter((w) => w.length > 3 && !genericFillers.has(w.toLowerCase()))
         .slice(0, 3)
         .join(' ')
     )
     .filter(Boolean);
 
-  // Pull high-signal keywords directly from patient's own-words description, medical history & allergies
-  const ownWordsTokens = signals.allMeaningfulUserTokens.slice(0, 6);
+  // Pull high-signal clinical keywords from patient narrative, medical history, medications & allergies
+  const ownWordsTokens = signals.allMeaningfulUserTokens
+    .filter((t) => !genericFillers.has(t.toLowerCase()))
+    .slice(0, 7);
   const cleanPrimary = primaryConditionName.replace(/\(.*?\)/g, '').trim();
   const hasParadox = signals.detectedParadoxClues.length > 0;
+  const medToken = input.medications
+    ? input.medications
+        .replace(/[^a-zA-Z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .find((w) => w.length > 4 && !genericFillers.has(w.toLowerCase()) && !['daily', 'tablet', 'capsule', 'twice'].includes(w.toLowerCase())) || ''
+    : '';
 
   const combinedTermList = Array.from(
     new Set([
@@ -121,27 +239,30 @@ function buildClinicalSearchTerms(
   ).filter(Boolean);
 
   const primaryTerms = combinedTermList.join(' ').slice(0, 140);
+  const humanClinicalFilter =
+    'NOT (mice[Title] OR mouse[Title] OR rat[Title] OR rats[Title] OR murine[Title] OR xenograft[Title] OR "in vitro"[Title])';
 
   const pubmedQuery =
     hasParadox
-      ? `(${cleanPrimary} OR ${ownWordsTokens.slice(0, 3).join(' ')}) AND (diagnosis[Title/Abstract] OR case[Title/Abstract] OR review[Publication Type])`
+      ? `(${cleanPrimary} OR ${ownWordsTokens.slice(0, 3).join(' ')}) AND (diagnosis[Title/Abstract] OR clinical[Title/Abstract] OR review[Publication Type]) ${humanClinicalFilter}`
       : ownWordsTokens.length > 0 || symptomKeywords.length > 0
-        ? `(${primaryTerms}) AND (diagnosis[Title/Abstract] OR clinical[Title/Abstract] OR review[Publication Type])`
-        : `(${cleanSubLoc} OR ${regionMap[input.region] || 'symptom'}) AND (diagnosis[Title/Abstract] OR review[Publication Type])`;
+        ? `(${primaryTerms}) AND (diagnosis[Title/Abstract] OR clinical[Title/Abstract] OR guideline[Publication Type] OR review[Publication Type]) ${humanClinicalFilter}`
+        : `(${cleanSubLoc} OR ${regionMap[input.region] || 'symptom'}) AND (diagnosis[Title/Abstract] OR review[Publication Type]) ${humanClinicalFilter}`;
 
+  // MedlinePlus healthTopics works sharpest with concise 2-4 word condition or anatomical phrases
   const medlineQuery = [
-    cleanPrimary,
-    ...ownWordsTokens.slice(0, 3),
-    ...symptomKeywords.slice(0, 2),
+    cleanPrimary || cleanSubLoc,
+    ownWordsTokens[0] || symptomKeywords[0] || '',
   ]
     .filter(Boolean)
     .join(' ')
-    .slice(0, 120);
+    .slice(0, 80);
 
   const europePmcQuery = [
     cleanPrimary,
-    ...ownWordsTokens.slice(0, 4),
+    ...ownWordsTokens.slice(0, 3),
     ...symptomKeywords.slice(0, 2),
+    medToken,
     input.conditionsAndAllergies ? input.conditionsAndAllergies.split(/[,;]/)[0]?.trim() : '',
   ]
     .filter(Boolean)
@@ -161,14 +282,15 @@ function buildClinicalSearchTerms(
     .filter(Boolean)
     .join(' ');
   const rareCaseQuery = rareSignalTerms
-    ? `(${rareSignalTerms}) AND (rare[Title/Abstract] OR syndrome[Title/Abstract] OR case report[Publication Type] OR differential diagnosis[Title/Abstract])`
-    : `(${cleanPrimary}) AND (differential diagnosis[Title/Abstract] OR rare[Title/Abstract])`;
+    ? `(${rareSignalTerms}) AND (rare[Title/Abstract] OR syndrome[Title/Abstract] OR "case report"[Publication Type] OR "differential diagnosis"[Title/Abstract]) ${humanClinicalFilter}`
+    : `(${cleanPrimary}) AND ("differential diagnosis"[Title/Abstract] OR rare[Title/Abstract]) ${humanClinicalFilter}`;
 
   // Purely symptom & narrative-driven query WITHOUT seeding baseline primaryConditionName to prevent tunnel vision
   const openTokens = Array.from(
     new Set([
       ...ownWordsTokens.slice(0, 5),
       ...symptomKeywords.slice(0, 3),
+      medToken,
       cleanSubLoc,
     ])
   )
@@ -176,21 +298,13 @@ function buildClinicalSearchTerms(
     .slice(0, 7)
     .join(' ');
   const openDifferentialQuery = openTokens
-    ? `(${openTokens}) AND (differential diagnosis[Title/Abstract] OR etiology[Title/Abstract] OR clinical presentation[Title/Abstract])`
-    : `(${cleanSubLoc || regionMap[input.region] || 'clinical symptom'}) AND (differential diagnosis[Title/Abstract])`;
+    ? `(${openTokens}) AND ("differential diagnosis"[Title/Abstract] OR etiology[Title/Abstract] OR diagnosis[Title/Abstract]) ${humanClinicalFilter}`
+    : `(${cleanSubLoc || regionMap[input.region] || 'clinical symptom'}) AND ("differential diagnosis"[Title/Abstract]) ${humanClinicalFilter}`;
 
-  const clinicalTrialsTerms = [
-    ...ownWordsTokens.slice(0, 3),
-    ...symptomKeywords.slice(0, 2),
-  ].filter(Boolean);
-  const clinicalTrialsQuery = (
-    clinicalTrialsTerms.length >= 2
-      ? clinicalTrialsTerms
-      : [cleanPrimary, ...clinicalTrialsTerms]
-  )
-    .filter(Boolean)
-    .join(' ')
-    .slice(0, 90);
+  // Anchor clinical trials strictly to suspected disease + main location to avoid unrelated drug trials
+  const clinicalTrialsQuery = (cleanPrimary || `${cleanSubLoc} ${ownWordsTokens.slice(0, 2).join(' ')}`)
+    .trim()
+    .slice(0, 80);
 
   return {
     pubmedQuery,
@@ -467,8 +581,8 @@ async function fetchEuropePmcArticles(
     if (!clean) return [];
 
     const url = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(
-      `${clean} AND (OPEN_ACCESS:Y OR SRC:MED)`
-    )}&format=json&resultType=core&pageSize=4&sort=CITED%20desc`;
+      `${clean} AND (SRC:MED)`
+    )}&format=json&resultType=core&pageSize=5`;
 
     const res = await fetch(url, {
       signal: AbortSignal.timeout(4000),
@@ -675,10 +789,105 @@ function generateFallbackResearchReport(
   );
 }
 
+/**
+ * Filters out pre-clinical animal/in-vitro studies and unrelated ClinicalTrials.gov drug trials,
+ * ranking clinically aligned, authoritative human medical sources first.
+ */
+export function filterAndRankReferences(
+  refs: ResearchReference[],
+  input: AnonymizedClinicalInput,
+  signals: ExtractedClinicalSignals,
+  candidateNames: string[]
+): ResearchReference[] {
+  const animalNoiseRegex =
+    /\b(mouse|mice|murine|rat|rats|rodent|zebrafish|drosophila|xenograft|cell line|in vitro|canine|porcine|bovine)\b/i;
+
+  const conditionTokens = Array.from(
+    new Set(
+      candidateNames
+        .flatMap((name) =>
+          name
+            .replace(/\(.*?\)/g, ' ')
+            .toLowerCase()
+            .split(/[^a-z0-9]+/)
+        )
+        .filter((w) => w.length >= 4 && !['acute', 'chronic', 'syndrome', 'disease', 'pain', 'disorder'].includes(w))
+    )
+  );
+
+  const locationTokens = input.subLocationLabel
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3);
+
+  const patientSignalTokens = Array.from(
+    new Set([
+      ...signals.allMeaningfulUserTokens.map((t) => t.toLowerCase()),
+      ...locationTokens,
+    ])
+  ).filter((w) => w.length >= 4);
+
+  const scored = refs
+    .map((ref) => {
+      const text = `${ref.title} ${ref.snippet} ${ref.journalOrOrg}`.toLowerCase();
+      if (animalNoiseRegex.test(ref.title)) {
+        return { ref, score: -100 };
+      }
+
+      let score = 0;
+      for (const token of conditionTokens) {
+        if (text.includes(token)) score += 3;
+      }
+      for (const token of patientSignalTokens) {
+        if (text.includes(token)) score += 1.5;
+      }
+
+      // Source authority weights
+      if (ref.source === 'WHO/CDC' || ref.source === 'MedlinePlus') score += 3;
+      else if (ref.source === 'PubMed' || ref.source === 'NLM Conditions') score += 2;
+      else if (
+        ref.journalOrOrg.includes('Mayo') ||
+        ref.journalOrOrg.includes('NHS') ||
+        ref.journalOrOrg.includes('Merck') ||
+        ref.journalOrOrg.includes('Cleveland') ||
+        ref.journalOrOrg.includes('Johns Hopkins') ||
+        ref.journalOrOrg.includes('NIH')
+      ) {
+        score += 3;
+      }
+
+      // Strictly require condition/symptom alignment for ClinicalTrials.gov so unrelated trials are rejected
+      if (ref.id.startsWith('CTG-')) {
+        const conditionMatches = conditionTokens.filter((t) => text.includes(t)).length;
+        if (conditionMatches === 0 || score < 5) {
+          return { ref, score: -50 };
+        }
+      }
+
+      return { ref, score };
+    })
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  const seenUrls = new Set<string>();
+  const filtered: ResearchReference[] = [];
+  for (const item of scored) {
+    if (seenUrls.has(item.ref.url)) continue;
+    seenUrls.add(item.ref.url);
+    filtered.push(item.ref);
+    if (filtered.length >= 18) break;
+  }
+
+  return filtered;
+}
+
 export async function runMedicalResearchPipeline(
-  input: AnonymizedClinicalInput
+  input: AnonymizedClinicalInput,
+  apiKeyOverride?: string
 ): Promise<MedicalResearchReport> {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey =
+    apiKeyOverride ||
+    (typeof process !== 'undefined' ? process.env?.GEMINI_API_KEY : undefined);
   const hasValidKey =
     Boolean(apiKey) &&
     apiKey !== 'MY_GEMINI_API_KEY' &&
@@ -815,6 +1024,7 @@ ${patientClinicalProfile}
 TASK (OPEN-MINDED BROAD DIFFERENTIAL):
 - Do NOT assume any pre-selected diagnosis or anchor on the selected body region if systemic or referred clues point elsewhere. Brainstorm from scratch across ALL medical specialties (internal medicine, infectious disease, neurology, ophthalmology, ENT, cardiology, pulmonology, GI/hepatobiliary, nephrology/urology, OB/GYN, hematology/oncology, endocrinology, rheumatology, vascular, dermatology, allergy/immunology) based on EVERY clue in Sections 1-8.
 - Identify the PRIMARY complaint first and separate it from secondary/associated symptoms.
+- Actively screen reported medications (Section 6) for possible medication-induced/iatrogenic effects (e.g., ACE-inhibitor cough, NSAID gastritis/ulcer, statin myopathy, steroid insomnia/hyperglycemia, antibiotic diarrhea/rash) as well as age/sex/pregnancy risk factors.
 - Weight discriminating/characteristic clinical findings heavily over generic overlapping symptoms (e.g., pain pulling pinna/tragus -> otitis externa; pain better leaning forward -> pericarditis/pancreatitis; rainbow halos + red eye + nausea -> acute angle-closure glaucoma; cyclical rigors + travel -> malaria; fever + retro-orbital pain + rash/myalgia -> dengue; positional seconds-long vertigo -> BPPV vs hours-long with hearing loss -> Meniere's).
 - Identify the top 4-6 distinct candidate diseases (explicitly naming each disease with ICD-10 code) that cleanly explain the exact combination of symptoms, anatomical location, triggers, timing, demographics, and negative exclusions.
 - List the key distinguishing clinical criterion or bedside/lab test that separates each candidate from the others.`,
@@ -884,13 +1094,25 @@ TASK (SHARP RARE, BLOOD & SYSTEMIC DIFFERENTIAL):
     return true;
   });
 
-  const baseReferences = [
+  const candidateSeedNames = [
+    baselineAnalysis.primary.name,
+    baselineAnalysis.secondary.name,
+    baselineAnalysis.tertiary?.name || '',
+  ].filter(Boolean);
+
+  const rawBaseReferences = [
     ...nlmRefs,
     ...medlineRefs,
     ...dedupedPubmed,
     ...europePmcRefs,
     ...clinicalTrialsRefs,
   ];
+  const baseReferences = filterAndRankReferences(
+    rawBaseReferences,
+    input,
+    signals,
+    candidateSeedNames
+  );
 
   if (!ai) {
     return generateFallbackResearchReport(
@@ -898,8 +1120,8 @@ TASK (SHARP RARE, BLOOD & SYSTEMIC DIFFERENTIAL):
       baseReferences,
       queriesUsed,
       baseReferences.length > 0
-        ? 'Gemini AI synthesis is not configured in this environment; results combine the deterministic clinical precision engine with live PubMed/MedlinePlus/NLM literature.'
-        : 'Live AI synthesis and external search were unavailable; report generated cleanly from the deterministic clinical engine and verified offline catalog without invented citations.'
+        ? 'Live literature search matched verified clinical references; results combine the deterministic clinical reasoning engine with live PubMed, MedlinePlus, Europe PMC, and NLM data.'
+        : 'External literature search returned no matching citations within timeout; report generated from the deterministic clinical reasoning engine without invented citations.'
     );
   }
 
@@ -919,7 +1141,7 @@ TASK (SHARP RARE, BLOOD & SYSTEMIC DIFFERENTIAL):
             for (const ann of block.annotations ?? []) {
               if (ann.type === 'url_citation' && ann.url) {
                 const uri = ann.url;
-                const title = ann.title || 'Verified Medical Clinical Reference';
+                const title = ann.title || 'Clinical Guideline Reference';
                 if (!uri.startsWith('https://') || seenUrls.has(uri)) continue;
                 seenUrls.add(uri);
                 const { source, org } = classifyGroundedWebSource(uri, title);
@@ -930,7 +1152,7 @@ TASK (SHARP RARE, BLOOD & SYSTEMIC DIFFERENTIAL):
                   journalOrOrg: org,
                   publishedDate: trackLabel,
                   url: uri,
-                  snippet: `Verified clinical reference retrieved via ${trackLabel} (${org}).`,
+                  snippet: `Clinical reference retrieved via ${trackLabel} (${org}).`,
                 });
                 addedFromTrack += 1;
                 if (addedFromTrack >= 5) return;
@@ -942,7 +1164,7 @@ TASK (SHARP RARE, BLOOD & SYSTEMIC DIFFERENTIAL):
         const searchResults = (step as { result?: Array<{ url?: string; title?: string }> }).result ?? [];
         for (const sr of searchResults) {
           const uri = sr?.url;
-          const title = sr?.title || 'Verified Medical Clinical Reference';
+          const title = sr?.title || 'Clinical Guideline Reference';
           if (!uri || !uri.startsWith('https://') || seenUrls.has(uri)) continue;
           seenUrls.add(uri);
           const { source, org } = classifyGroundedWebSource(uri, title);
@@ -953,7 +1175,7 @@ TASK (SHARP RARE, BLOOD & SYSTEMIC DIFFERENTIAL):
             journalOrOrg: org,
             publishedDate: trackLabel,
             url: uri,
-            snippet: `Verified clinical reference retrieved via ${trackLabel} (${org}).`,
+            snippet: `Clinical reference retrieved via ${trackLabel} (${org}).`,
           });
           addedFromTrack += 1;
           if (addedFromTrack >= 5) return;
@@ -967,21 +1189,19 @@ TASK (SHARP RARE, BLOOD & SYSTEMIC DIFFERENTIAL):
   const openTrackBrief = (openWebRes?.output_text || '').trim();
   const rareTrackBrief = (rareWebRes?.output_text || '').trim();
 
-  const seenRefUrls = new Set<string>();
-  const retrievedReferences = [
-    ...webGroundedRefs,
-    ...medlineRefs,
-    ...nlmRefs,
-    ...dedupedPubmed,
-    ...europePmcRefs,
-    ...clinicalTrialsRefs,
-  ]
-    .filter((r) => {
-      if (seenRefUrls.has(r.url)) return false;
-      seenRefUrls.add(r.url);
-      return true;
-    })
-    .slice(0, 18);
+  const retrievedReferences = filterAndRankReferences(
+    [
+      ...webGroundedRefs,
+      ...medlineRefs,
+      ...nlmRefs,
+      ...dedupedPubmed,
+      ...europePmcRefs,
+      ...clinicalTrialsRefs,
+    ],
+    input,
+    signals,
+    candidateSeedNames
+  );
   const validRefIds = new Set(retrievedReferences.map((r) => r.id));
 
   const referenceContextBlock =
@@ -1036,16 +1256,18 @@ SHARP, OPEN-MINDED CLINICAL DIAGNOSTIC, ANATOMICAL & EVIDENCE RULES:
    - Distinguish wrist vs forearm, thumb-side (radial) wrist (De Quervain's tenosynovitis) vs little-finger (ulnar) wrist (TFCC/Guyon canal) vs median-nerve numbness (Carpal Tunnel syndrome), outer elbow (Lateral Epicondylitis) vs shoulder (Rotator Cuff Tendinopathy), all 8 abdominal regions (RUQ, LUQ, epigastric, periumbilical, RLQ, LLQ, suprapubic, diffuse), and pain WHILE urinating vs AFTER urinating.
    - CRITICAL: Do NOT include Rotator Cuff Tendinopathy as a strong differential when only isolated outer elbow findings exist without shoulder findings.
    - NEVER interpret missing/unreported symptoms as negative findings ("Denied" = explicitly denied; omitted = "Unknown"). Never fabricate physical exam findings, platelet counts, or laboratory results.
-5. OPEN-MINDED ANTI-TUNNEL-VISION RULE:
+5. OPEN-MINDED ANTI-TUNNEL-VISION, MEDICATION & DEMOGRAPHIC CHECK:
    - Treat the local heuristic seed strictly as ONE starting candidate—NOT a ceiling! Rank the sharpest disease from Track A, Track B, PubMed, Europe PMC, or medical literature at #1 whenever it accounts more completely for the patient's anatomy, symptoms, triggers, timeline, and negations.
+   - Actively check active medications (Section 6) for medication-induced/iatrogenic explanations, and stratify risk by age, BMI, family history, comorbidities, and pregnancy status when applicable.
    - Return **3–4 distinct, sharply differentiated** conditions in \`possibleConditions\` (with exact ICD-10 codes) spanning the most relevant mechanisms and tiers, explicitly filling \`anatomicalCompatibility\`, \`ageAndDurationCompatibility\`, \`expectedMissingSymptoms\`, \`distinguishingInfoNeeded\`, \`contradictorySymptoms\`, and \`nonFittingSymptoms\`.
+   - Every condition MUST match the affected anatomical region/system (or systemic presentation) and explain reported findings—never add unsupported autoimmune/rare disorders or unrelated conditions just to pad the list.
 6. ZERO-CANCELLATION & EMERGENCY PRIORITIZATION:
    - NEVER refuse, abort, or withhold disease names or differentials even when emergency red flags appear. Always list acute emergency signs first in \`medicalAttention.emergencyWarningSigns\` while preserving full diagnostic analysis.
 7. CALIBRATED EXPERIMENTAL SIMILARITY SCORING (NO INFLATION):
    - Balance common vs rare conditions objectively without jumping to the first familiar disease or forcing irrelevant zebras.
    - \`matchPercentage\` MUST be a calibrated **Experimental Similarity Score between 12 and 88** (NEVER auto-assign 90–100% simply because a few symptoms match, and NEVER penalize unknown symptoms as absent). Set \`confidenceLabel\` to "<N>/100 Experimental Similarity Score".
-8. REPUTABLE SOURCES & NO FABRICATED CITATIONS OR STATS:
-   - Prioritize WHO, CDC, NHS, MedlinePlus, NIH, PubMed, and peer-reviewed journals. ONLY use exact IDs present in RETRIEVED & VERIFIED MEDICAL SOURCES in \`referenceIds\`. Never fabricate citations, URLs, publication dates, or prevalence statistics.
+8. REPUTABLE SOURCES & VERIFIED RELEVANCE ONLY:
+   - Prioritize WHO, CDC, NHS, MedlinePlus, NIH, PubMed, and peer-reviewed clinical guidelines. ONLY cite IDs present in RETRIEVED & VERIFIED MEDICAL SOURCES in \`referenceIds\` whose title/summary directly supports that condition (reject irrelevant trials). Never fabricate citations, URLs, publication dates, or prevalence statistics.
 9. NON-REPETITIVE PRACTICAL NEXT TESTS, EVIDENCE TABLE & FOLLOW-UP QUESTIONS:
    - Populate \`evidenceAnalysisTable\` with 4–7 structured rows comparing reported findings, explicit denials, and unknown/unexamined items (\`Supports\` | \`Contradicts\` | \`Unknown\`).
    - Populate \`recommendedTests\` with 3–5 concrete physical examinations, lab tests, or imaging studies a physician uses to confirm or rule out these differentials.
@@ -1487,7 +1709,7 @@ SHARP, OPEN-MINDED CLINICAL DIAGNOSTIC, ANATOMICAL & EVIDENCE RULES:
         );
 
   const draftReport: MedicalResearchReport = {
-    reportId: `cm-${crypto.randomUUID().slice(0, 8)}`,
+    reportId: `cm-${globalThis.crypto.randomUUID().slice(0, 8)}`,
     generatedAt: new Date().toISOString(),
     overviewSummary: parsed.overviewSummary,
     structuredSymptomProfile,

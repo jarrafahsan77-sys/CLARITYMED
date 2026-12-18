@@ -10,9 +10,59 @@ import {
   BODY_SUB_LOCATIONS,
   ONSET_OPTIONS,
   SYMPTOM_CATALOG,
-  createFictionalTestCase,
 } from '../data/medicalCatalog';
-import { MedicalResearchReport, StoredHealthReport } from '../types/health';
+import {
+  MedicalResearchReport,
+  PatientAssessmentInput,
+  StoredHealthReport,
+} from '../types/health';
+
+function createFictionalTestCase(): PatientAssessmentInput {
+  return {
+    biologicalSex: 'female',
+    anatomyStatus: {
+      uterus: 'present',
+      ovaries: 'present',
+      cervix: 'present',
+      vagina: 'present',
+    },
+    reproductiveHistory: {
+      hasMenstrualPeriods: 'yes',
+      lastPeriodText: '2 weeks ago (regular)',
+      pregnancyPossible: 'no',
+      reproductiveOrGenderAffirmingSurgery: '',
+    },
+    anatomicalNotes: '',
+    age: '34',
+    weightKg: '68',
+    heightCm: '170',
+    sleepHours: '5.5',
+    region: 'head',
+    subLocationId: 'forehead_temples',
+    subLocationLabel: 'Forehead & Temples',
+    bodyView: 'front',
+    selectedSymptoms: [
+      'Throbbing or pulsating headache (often one-sided or temple)',
+      'Sensitivity to bright light or loud noise',
+      'Mild nausea, queasiness, or reduced appetite',
+      'Gradual neck stiffness or aching shoulder-neck muscles',
+      'Unusual fatigue, sluggishness, or low daytime stamina',
+      'Difficulty falling asleep, waking often, or waking up feeling unrested',
+    ],
+    freeTextDescription:
+      'Started gradually two afternoons ago after long screen hours and poor sleep. Pain is mostly on the right temple and behind the eye, worsens with bright office lighting, and eases slightly in a quiet dark room. No fever or sudden thunderclap onset.',
+    severity: 'moderate',
+    onset: '1_3_days',
+    symptomFrequency: 'Continuous over 2 days',
+    medicalHistory:
+      'Occasional similar headaches during high-stress weeks; no recent head injury.',
+    medications: 'None daily',
+    familyHistory: 'Mother has occasional migraines',
+    conditionsAndAllergies:
+      'Seasonal allergic rhinitis; no known drug allergies.',
+    storageConsent: false,
+  };
+}
 
 test('emergency screening immediately catches red-flag chest pain symptom', () => {
   const result = evaluateEmergencySigns({
@@ -3051,6 +3101,192 @@ test('full-body 31-condition multi-specialty benchmark validates infectious, car
   );
   assert.equal(top3Hits, cases.length, `Expected 100% Top-3 across 31 conditions, got ${top3Hits}/${cases.length}`);
 });
+
+test('filterAndRankReferences drops animal/in-vitro studies and unrelated ClinicalTrials.gov entries while ranking aligned human references first', async () => {
+  const { filterAndRankReferences } = await import('../../server/medicalResearch');
+  const { extractComprehensiveClinicalSignals } = await import('../../server/clinicalDiseaseMatcher');
+
+  const input = {
+    ageYears: 34,
+    biologicalSex: 'female' as const,
+    weightKg: 64,
+    heightCm: 166,
+    sleepHours: 6.5,
+    region: 'head' as const,
+    subLocationId: 'forehead_temples',
+    subLocationLabel: 'Forehead & Temples',
+    bodyView: 'front' as const,
+    selectedSymptoms: ['Throbbing or pulsating headache (often one-sided or temple)'],
+    freeTextDescription: 'Right-sided throbbing migraine headache with photophobia',
+    severity: 'moderate' as const,
+    onset: '1_3_days',
+    medicalHistory: '',
+    conditionsAndAllergies: '',
+  };
+  const signals = extractComprehensiveClinicalSignals(input);
+
+  const rawRefs = [
+    {
+      id: 'PM-ANIMAL',
+      source: 'PubMed' as const,
+      title: 'Effects of CGRP blockade on cortical spreading depression in mouse models',
+      journalOrOrg: 'Brain Research',
+      publishedDate: '2025',
+      url: 'https://pubmed.ncbi.nlm.nih.gov/9990001/',
+      snippet: 'Mice underwent dural stimulation for migraine pain pathway analysis.',
+    },
+    {
+      id: 'PM-INVITRO',
+      source: 'PubMed' as const,
+      title: 'In vitro endothelial response in primary cell culture',
+      journalOrOrg: 'Cell Biology',
+      publishedDate: '2024',
+      url: 'https://pubmed.ncbi.nlm.nih.gov/9990002/',
+      snippet: 'In vitro cell line assessment of serotonin receptor binding.',
+    },
+    {
+      id: 'CTG-NCT00001',
+      source: 'Web Research' as const,
+      title: 'Adjuvant Chemotherapy in Pancreatic Ductal Adenocarcinoma',
+      journalOrOrg: 'ClinicalTrials.gov · NIH (Pancreatic Cancer)',
+      publishedDate: 'RECRUITING',
+      url: 'https://clinicaltrials.gov/study/NCT00001',
+      snippet: 'Phase 3 pancreatic oncology trial.',
+    },
+    {
+      id: 'MED-1',
+      source: 'MedlinePlus' as const,
+      title: 'Migraine Headache Overview and Clinical Triggers',
+      journalOrOrg: 'MedlinePlus · U.S. National Library of Medicine',
+      publishedDate: 'Clinical Consumer Guide',
+      url: 'https://medlineplus.gov/migraine.html',
+      snippet: 'Diagnostic evaluation and triggers for throbbing one-sided migraine headaches and photophobia.',
+    },
+  ];
+
+  const ranked = filterAndRankReferences(rawRefs, input, signals, ['Migraine Without Aura (G43.0)']);
+  assert.equal(ranked.length, 1);
+  assert.equal(ranked[0].id, 'MED-1');
+});
+
+test('per-account storage strictly isolates saved reports across users and avoids cross-account bleed', async () => {
+  const {
+    deleteAllStoredReportsAndAccount,
+    loadLocalReports,
+    saveHealthReport,
+  } = await import('../lib/supabase');
+
+  const store = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  };
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window: unknown }).window = { localStorage: mockLocalStorage };
+
+  try {
+    const baseInput = createFictionalTestCase();
+    const dummyReport: MedicalResearchReport = {
+      reportId: 'cm-user-a-01',
+      generatedAt: new Date().toISOString(),
+      overviewSummary: 'Summary',
+      possibleConditions: [],
+      recommendedTests: [],
+      medicalUncertainty: {
+        whyPossibilityOnly: 'Possibility only',
+        insufficientInformationNotice: 'Physical examination needed',
+        missingInformation: [],
+      },
+      safeSelfCare: {
+        suggestions: [],
+        precautionsAndWhenInappropriate: [],
+      },
+      recoveryInformation: {
+        evidenceBasedOutlook: 'Variable depending on evaluation',
+        variabilityNotice: 'Individual courses differ',
+      },
+      medicalAttention: {
+        whenToConsultDoctor: [],
+        emergencyWarningSigns: [],
+      },
+      references: [],
+      searchQueriesUsed: [],
+    };
+
+    const userAEntry: StoredHealthReport = {
+      id: 'cm-user-a-01',
+      createdAt: new Date().toISOString(),
+      title: 'User A Migraine Assessment',
+      regionLabel: 'Head & Neck',
+      subLocationLabel: 'Forehead & Temples',
+      input: { ...baseInput, storageConsent: true },
+      report: dummyReport,
+    };
+
+    const userBEntry: StoredHealthReport = {
+      ...userAEntry,
+      id: 'cm-user-b-01',
+      title: 'User B Abdominal Assessment',
+    };
+
+    const resA = await saveHealthReport(userAEntry, 'guest_user_a', false, true);
+    const resB = await saveHealthReport(userBEntry, 'guest_user_b', false, true);
+    const resCloud = await saveHealthReport(
+      { ...userAEntry, id: 'cm-cloud-only' },
+      'cloud_uid_999',
+      true,
+      true
+    );
+
+    assert.equal(resA.savedLocation, 'local');
+    assert.equal(resB.savedLocation, 'local');
+    assert.equal(resCloud.savedLocation, 'ephemeral');
+
+    assert.deepEqual(
+      loadLocalReports('guest_user_a').map((r) => r.id),
+      ['cm-user-a-01']
+    );
+    assert.deepEqual(
+      loadLocalReports('guest_user_b').map((r) => r.id),
+      ['cm-user-b-01']
+    );
+    assert.deepEqual(loadLocalReports(), []);
+    assert.deepEqual(loadLocalReports('cloud_uid_999'), []);
+
+    await deleteAllStoredReportsAndAccount({
+      mode: 'local_preview',
+      userId: 'guest_user_a',
+    });
+    assert.deepEqual(loadLocalReports('guest_user_a'), []);
+    assert.deepEqual(
+      loadLocalReports('guest_user_b').map((r) => r.id),
+      ['cm-user-b-01']
+    );
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window: unknown }).window = prevWindow;
+    }
+  }
+});
+
+test('production catalog does not export fictional patient presets', async () => {
+  const catalog = (await import('../data/medicalCatalog')) as Record<string, unknown>;
+  assert.equal('createFictionalTestCase' in catalog, false);
+});
+
+test('isFirebaseConfigured initializes from provisioned firebase-applet-config.json without falling back to placeholders', async () => {
+  const { isFirebaseConfigured } = await import('../lib/firebase');
+  assert.equal(isFirebaseConfigured(), true);
+});
+
+
 
 
 

@@ -1,7 +1,6 @@
 import type {
   BodyRegion,
   BodySubLocation,
-  PatientAssessmentInput,
   SymptomItem,
 } from '../types/health.ts';
 
@@ -1490,50 +1489,3 @@ export const ONSET_OPTIONS = [
   { value: 'over_year' as const, label: 'More than 1 year ago' },
   { value: 'several_years' as const, label: 'Several years (long-term)' },
 ];
-
-export function createFictionalTestCase(): PatientAssessmentInput {
-  return {
-    biologicalSex: 'female',
-    anatomyStatus: {
-      uterus: 'present',
-      ovaries: 'present',
-      cervix: 'present',
-      vagina: 'present',
-    },
-    reproductiveHistory: {
-      hasMenstrualPeriods: 'yes',
-      lastPeriodText: '2 weeks ago (regular)',
-      pregnancyPossible: 'no',
-      reproductiveOrGenderAffirmingSurgery: '',
-    },
-    anatomicalNotes: '',
-    age: '34',
-    weightKg: '68',
-    heightCm: '170',
-    sleepHours: '5.5',
-    region: 'head',
-    subLocationId: 'forehead_temples',
-    subLocationLabel: 'Forehead & Temples',
-    bodyView: 'front',
-    selectedSymptoms: [
-      'Throbbing or pulsating headache (often one-sided or temple)',
-      'Sensitivity to bright light or loud noise',
-      'Mild nausea, queasiness, or reduced appetite',
-      'Gradual neck stiffness or aching shoulder-neck muscles',
-      'Unusual fatigue, sluggishness, or low daytime stamina',
-      'Difficulty falling asleep, waking often, or waking up feeling unrested',
-    ],
-    freeTextDescription:
-      'Started gradually two afternoons ago after long screen hours and poor sleep. Pain is mostly on the right temple and behind the eye, worsens with bright office lighting, and eases slightly in a quiet dark room. No fever or sudden thunderclap onset.',
-    severity: 'moderate',
-    onset: '1_3_days',
-    symptomFrequency: 'Continuous over 2 days',
-    medicalHistory:
-      'Occasional similar headaches during high-stress weeks; no recent head injury.',
-    medications: 'None daily',
-    familyHistory: 'Mother has occasional migraines',
-    conditionsAndAllergies:
-      'Seasonal allergic rhinitis; no known drug allergies.',
-    storageConsent: false,
-  };
-}

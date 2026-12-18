@@ -9,7 +9,6 @@ import {
   Plus,
   Search,
   ShieldCheck,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -56,7 +55,6 @@ interface PatientFormScreenProps {
   researchError: string | null;
   onChange: (updated: PatientAssessmentInput) => void;
   onBackToBody: () => void;
-  onLoadFictionalProfile: () => void;
   onSubmit: () => void;
 }
 
@@ -66,7 +64,6 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
   researchError,
   onChange,
   onBackToBody,
-  onLoadFictionalProfile,
   onSubmit,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -206,15 +203,6 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
             Describe your symptoms and context
           </h1>
         </div>
-
-        <button
-          type="button"
-          onClick={onLoadFictionalProfile}
-          className="self-start sm:self-auto min-h-[40px] px-3.5 py-2 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/50 hover:bg-teal-100/70 dark:hover:bg-teal-900/60 text-teal-900 dark:text-teal-200 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-          <span>Fill Fictional Test Case</span>
-        </button>
       </div>
 
       {/* Non-blocking Urgent Warning Banner if red-flag text/severity detected */}

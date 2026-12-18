@@ -512,7 +512,7 @@ export const ReportViewScreen: React.FC<ReportViewScreenProps> = ({
               <strong className="text-slate-900 dark:text-white">
                 {session.mode === 'firebase_google' || session.mode === 'supabase_google'
                   ? `Google Account (${session.email || session.displayName})`
-                  : 'Local Ephemeral Preview'}
+                  : 'Private Guest Session (Device Only)'}
               </strong>
               . Health data is only persisted when you opt in. You can delete
               all stored health reports and your account data at any time.

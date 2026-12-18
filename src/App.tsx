@@ -3,10 +3,10 @@ import { onAuthStateChanged } from 'firebase/auth';
 import {
   BODY_REGION_META,
   BODY_SUB_LOCATIONS,
-  createFictionalTestCase,
 } from './data/medicalCatalog';
 import {
   auth,
+  configureFirebaseRuntime,
   deleteAllFirebaseUserDataAndAccount,
   deleteSingleReportFromFirestore,
   fetchHealthReportsFromFirestore,
@@ -103,25 +103,8 @@ export default function App() {
     pubmedAvailable: true,
   });
 
-  const [session, setSession] = useState<AuthSession | null>(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') {
-      return {
-        mode: 'local_preview',
-        userId: 'preview-user',
-        displayName: 'Preview Patient',
-      };
-    }
-    return null;
-  });
-
-  const [screen, setScreen] = useState<AppScreen>(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') {
-      return 'body';
-    }
-    return 'welcome';
-  });
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [screen, setScreen] = useState<AppScreen>('welcome');
 
   const [input, setInput] = useState<PatientAssessmentInput>(() =>
     createEmptyAssessmentInput()
@@ -134,9 +117,7 @@ export default function App() {
   const [activeEntry, setActiveEntry] = useState<StoredHealthReport | null>(
     null
   );
-  const [savedEntries, setSavedEntries] = useState<StoredHealthReport[]>(() =>
-    loadLocalReports()
-  );
+  const [savedEntries, setSavedEntries] = useState<StoredHealthReport[]>([]);
   const [theme, setTheme] = useState<ThemeMode>(() => loadInitialTheme());
   const [formResetNonce, setFormResetNonce] = useState(0);
 
@@ -158,12 +139,19 @@ export default function App() {
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | undefined;
-    const useFirebase = isFirebaseConfigured();
+    let firebaseListenerAttached = false;
 
-    if (useFirebase) {
+    const attachFirebaseAuth = (): boolean => {
+      if (firebaseListenerAttached || !isFirebaseConfigured() || !auth) {
+        return firebaseListenerAttached;
+      }
+      firebaseListenerAttached = true;
+      let lastLoadedUid: string | null = null;
       unsubscribe = onAuthStateChanged(auth, (user) => {
         if (!active) return;
         if (user) {
+          const switchedAccount = lastLoadedUid !== user.uid;
+          lastLoadedUid = user.uid;
           const nextSession: AuthSession = {
             mode: 'firebase_google',
             userId: user.uid,
@@ -172,65 +160,102 @@ export default function App() {
           };
           setSession(nextSession);
           setScreen((prev) => (prev === 'welcome' ? 'body' : prev));
+          if (switchedAccount) {
+            // Isolate newly authenticated account immediately from any previous session data
+            setSavedEntries([]);
+            setActiveReport(null);
+            setActiveEntry(null);
+            setInput(createEmptyAssessmentInput());
+          }
           fetchHealthReportsFromFirestore(user.uid)
             .then((rows) => {
-              if (active) setSavedEntries(rows);
+              if (active && lastLoadedUid === user.uid) {
+                setSavedEntries(rows);
+              }
             })
             .catch((err) => {
               console.error('Failed to fetch Firestore health reports:', err);
+              if (active && lastLoadedUid === user.uid) {
+                setSavedEntries([]);
+              }
             });
         } else {
-          setSession((prev) =>
-            prev?.mode === 'firebase_google' ? null : prev
-          );
+          lastLoadedUid = null;
+          setSession((prev) => {
+            if (prev?.mode === 'firebase_google') {
+              setSavedEntries([]);
+              setActiveReport(null);
+              setActiveEntry(null);
+              setInput(createEmptyAssessmentInput());
+              setScreen('welcome');
+              return null;
+            }
+            return prev;
+          });
         }
       });
-    }
+      return true;
+    };
+
+    attachFirebaseAuth();
 
     const attachSupabaseAuth = () => {
-      if (useFirebase) return;
+      if (isFirebaseConfigured()) return;
       const client = getSupabaseClient();
       if (!client || !active) return;
+      let lastSupabaseUid: string | null = null;
+
+      const syncSupabaseAccount = (
+        user: { id: string; email?: string; user_metadata?: Record<string, unknown> },
+        accessToken?: string
+      ) => {
+        const switchedAccount = lastSupabaseUid !== user.id;
+        lastSupabaseUid = user.id;
+        const nextSession: AuthSession = {
+          mode: 'supabase_google',
+          userId: user.id,
+          displayName:
+            (user.user_metadata?.full_name as string) ||
+            user.email ||
+            'Patient',
+          email: user.email,
+          accessToken,
+        };
+        setSession(nextSession);
+        setScreen((prev) => (prev === 'welcome' ? 'body' : prev));
+        if (switchedAccount) {
+          setSavedEntries([]);
+          setActiveReport(null);
+          setActiveEntry(null);
+          setInput(createEmptyAssessmentInput());
+        }
+        fetchCloudReports(user.id).then((rows) => {
+          if (active && lastSupabaseUid === user.id) {
+            setSavedEntries(rows);
+          }
+        });
+      };
 
       client.auth.getSession().then(({ data }) => {
         const user = data.session?.user;
         if (user && active) {
-          const nextSession: AuthSession = {
-            mode: 'supabase_google',
-            userId: user.id,
-            displayName:
-              (user.user_metadata?.full_name as string) ||
-              user.email ||
-              'Patient',
-            email: user.email,
-            accessToken: data.session?.access_token,
-          };
-          setSession(nextSession);
-          setScreen((prev) => (prev === 'welcome' ? 'body' : prev));
-          fetchCloudReports(user.id).then((rows) => {
-            if (rows.length > 0 && active) setSavedEntries(rows);
-          });
+          syncSupabaseAccount(user, data.session?.access_token);
         }
       });
 
       const { data: listener } = client.auth.onAuthStateChange(
-        (_event, nextAuth) => {
-          if (nextAuth?.user && active) {
-            const user = nextAuth.user;
-            setSession({
-              mode: 'supabase_google',
-              userId: user.id,
-              displayName:
-                (user.user_metadata?.full_name as string) ||
-                user.email ||
-                'Patient',
-              email: user.email,
-              accessToken: nextAuth.access_token,
-            });
-            setScreen((prev) => (prev === 'welcome' ? 'body' : prev));
-            fetchCloudReports(user.id).then((rows) => {
-              if (rows.length > 0 && active) setSavedEntries(rows);
-            });
+        (event, nextAuth) => {
+          if (!active) return;
+          if (nextAuth?.user) {
+            syncSupabaseAccount(nextAuth.user, nextAuth.access_token);
+          } else if (event === 'SIGNED_OUT') {
+            lastSupabaseUid = null;
+            setSession(null);
+            setSavedEntries([]);
+            setActiveReport(null);
+            setActiveEntry(null);
+            setInput(createEmptyAssessmentInput());
+            setScreen('welcome');
           }
         }
       );
@@ -244,6 +269,9 @@ export default function App() {
         if (!active) return;
         if (data) {
           setCapabilities(data);
+          if (data.firebaseApiKey && configureFirebaseRuntime(data.firebaseApiKey)) {
+            attachFirebaseAuth();
+          }
           configureSupabaseRuntime(data.supabaseUrl, data.supabaseAnonKey);
         }
         attachSupabaseAuth();
@@ -258,21 +286,20 @@ export default function App() {
     };
   }, []);
 
-  const handleContinuePreview = (loadFictionalSample: boolean) => {
+  const handleStartGuestSession = () => {
+    const guestId = 'guest-session';
     setSession({
       mode: 'local_preview',
-      userId: 'preview-user',
-      displayName: 'Preview Patient',
+      userId: guestId,
+      displayName: 'Guest Patient',
     });
-    if (loadFictionalSample) {
-      setInput(createFictionalTestCase());
-      setScreen('patient');
-    } else {
-      setInput(createEmptyAssessmentInput());
-      setScreen('body');
-    }
+    setInput(createEmptyAssessmentInput());
+    setActiveReport(null);
+    setActiveEntry(null);
+    setSavedEntries(loadLocalReports(guestId));
     setValidationErrors([]);
     setResearchError(null);
+    setScreen('body');
   };
 
   const handleRegionChange = (region: BodyRegion) => {
@@ -299,7 +326,10 @@ export default function App() {
     }));
   };
 
-  const saveEntryToStorage = async (entry: StoredHealthReport) => {
+  const saveEntryToStorage = async (
+    entry: StoredHealthReport,
+    forceSave = false
+  ) => {
     if (session) {
       if (session.mode === 'firebase_google') {
         await saveHealthReportToFirestore(entry, session.userId);
@@ -307,7 +337,8 @@ export default function App() {
         await saveHealthReport(
           entry,
           session.userId,
-          session.mode === 'supabase_google'
+          session.mode === 'supabase_google',
+          forceSave
         );
       }
     }
@@ -334,7 +365,7 @@ export default function App() {
   const handleCloseAndSaveToHistory = async () => {
     if (activeEntry) {
       try {
-        await saveEntryToStorage(activeEntry);
+        await saveEntryToStorage(activeEntry, true);
       } catch (err) {
         console.error('Failed to save report to history:', err);
       }
@@ -355,6 +386,8 @@ export default function App() {
       await signOutSupabase();
     }
     setSession(null);
+    setSavedEntries([]);
+    resetActiveAssessmentState();
     setScreen('welcome');
   };
 
@@ -465,7 +498,10 @@ export default function App() {
       return { ok: false, message: 'No active session.' };
     }
     if (session?.mode === 'firebase_google') {
-      await deleteAllStoredReportsAndAccount({ mode: 'local_preview' });
+      await deleteAllStoredReportsAndAccount({
+        mode: 'local_preview',
+        userId: session.userId,
+      });
       const result = await deleteAllFirebaseUserDataAndAccount(session.userId);
       setSavedEntries([]);
       setActiveEntry(null);
@@ -478,6 +514,7 @@ export default function App() {
     }
     const result = await deleteAllStoredReportsAndAccount({
       mode: session.mode,
+      userId: session.userId,
       accessToken: session.accessToken,
     });
     setSavedEntries([]);
@@ -509,7 +546,7 @@ export default function App() {
           capabilities={capabilities}
           theme={theme}
           onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-          onContinuePreview={handleContinuePreview}
+          onStartGuestSession={handleStartGuestSession}
         />
       )}
 
@@ -535,11 +572,6 @@ export default function App() {
           researchError={researchError}
           onChange={setInput}
           onBackToBody={() => setScreen('body')}
-          onLoadFictionalProfile={() => {
-            setInput(createFictionalTestCase());
-            setValidationErrors([]);
-            setResearchError(null);
-          }}
           onSubmit={handleSubmitAssessment}
         />
       )}

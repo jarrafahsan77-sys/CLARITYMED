@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import type { AnonymizedClinicalInput } from './medicalResearch.ts';
 import { evaluateEmergencySigns } from '../src/utils/emergencyScreening.ts';
 import type {
@@ -9974,7 +9973,7 @@ export function synthesizeAccurateDiseaseReport(
   });
 
   const draftReport: MedicalResearchReport = {
-    reportId: `cm-diag-${crypto.randomUUID().slice(0, 8)}`,
+    reportId: `cm-diag-${globalThis.crypto.randomUUID().slice(0, 8)}`,
     generatedAt: new Date().toISOString(),
     overviewSummary: `Three-tier differential evaluation (${contextHighlights || input.subLocationLabel}; age ${input.ageYears}${input.biologicalSex ? `, ${input.biologicalSex}` : ''}, ${input.sleepHours}h sleep, ${input.severity} severity, ${input.onset}) identifies ${primary.name} [${getTierDisplayLabel(primaryTier)}] as the highest pattern-similarity match (${primaryMatchPercentage}/100 experimental similarity score — not a probability), weighed against cross-tier alternative ${secondary.name} [${getTierDisplayLabel(secondaryTier)}] (${secondaryMatchPercentage}/100 similarity).`,
     structuredSymptomProfile,
