@@ -3267,7 +3267,16 @@ export const COMPREHENSIVE_DISEASE_CATALOG: DiseaseDefinition[] = [
     symptomSignatures: [
       'Localized itchy, scaly, red, or raised hive skin patch without facial swelling',
     ],
-    requiredAnyKeywords: ['aquagenic', 'water contact', 'cold urticaria', 'hives', 'welts'],
+    requiredAnyKeywords: [
+      'aquagenic',
+      'water contact',
+      'cold urticaria',
+      'cold water',
+      'cold pool',
+      'cold rain',
+      'ice pack',
+      'shower water',
+    ],
     durationPreference: 'chronic',
     plainLanguageExplanation:
       'An ultra-rare physical urticaria in which direct exposure to cold temperatures (cold urticaria) or water itself regardless of temperature (aquagenic urticaria) triggers localized mast-cell hives, burning, or stinging within minutes.',
@@ -3451,8 +3460,8 @@ export const COMPREHENSIVE_DISEASE_CATALOG: DiseaseDefinition[] = [
       'Has a primary clinician excluded common dermatologic/dental/urogenital infections first?',
     ],
     category: 'Biochemical Genetics / Ultra-Rare Metabolic',
-    allowedRegions: ['torso', 'head'],
-    primaryLocations: ['abdomen', 'mouth_lips_teeth'],
+    allowedRegions: ['torso', 'head', 'whole_body'],
+    primaryLocations: ['abdomen', 'mouth_lips_teeth', 'systemic_skin_jaundice_itching'],
     characteristicKeywords: ['trimethylaminuria', 'fishy odor', 'fish smell', 'choline', 'sweat', 'urine odor'],
     symptomSignatures: [
       'Abdominal bloating, gas, or diarrhea triggered by milk/dairy, wheat/gluten, or specific foods',
@@ -8357,6 +8366,795 @@ interface ScoredCandidate {
   missingExpected: string[];
 }
 
+const NEGATED_HISTORY_CLAUSE_RE =
+  /\b(?:no|not|without|never|denies|none|zero|no\s+known|negative\s+for|free\s+of)\s+(?:(?!\b(?:but|however|except|although|though)\b)[^,;.\n])+/gi;
+
+function stripNegatedHistoryPhrases(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .toLowerCase()
+    .replace(NEGATED_HISTORY_CLAUSE_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+interface ContextScoringResult {
+  delta: number;
+  notes: string[];
+  contradictions: string[];
+}
+
+/**
+ * Evaluates EVERY patient profile field (age, sleep, height/weight/BMI, body view,
+ * symptom frequency, medications, existing conditions/allergies, medical history,
+ * and family history) with strict negation safety so zero supplied clues are ignored.
+ * Never overrides hard anatomical organ exclusions or un-triggered Tier 3 gating.
+ */
+function scoreFullPatientContext(
+  disease: DiseaseDefinition,
+  input: AnonymizedClinicalInput,
+  signals: ExtractedClinicalSignals
+): ContextScoringResult {
+  let delta = 0;
+  const notes: string[] = [];
+  const contradictions: string[] = [];
+  const id = disease.id;
+
+  const posHistory = stripNegatedHistoryPhrases(
+    `${input.medicalHistory || ''} ${input.conditionsAndAllergies || ''}`
+  );
+  const posMeds = stripNegatedHistoryPhrases(input.medications || '');
+  const posFamily = stripNegatedHistoryPhrases(input.familyHistory || '');
+  const posFreq = (input.symptomFrequency || '').toLowerCase();
+
+  // A. AGE STRATIFICATION
+  const age = input.ageYears;
+  if (age > 0) {
+    if (age < 18) {
+      if (['viral_mononucleosis_ebv', 'pharyngitis', 'otitis_media', 'otitis_externa', 'testicular_torsion_screen', 'appendicitis_rlq_screen', 'asthma_reactive_airway', 'eczema_hand'].includes(id)) {
+        delta += 7;
+        notes.push(`Age alignment (${age} yrs)`);
+      }
+      if (['bph_prostate_enlargement', 'giant_cell_arteritis', 'multiple_myeloma', 'waldenstrom_macroglobulinemia', 'knee_hip_oa', 'perimenopause_menopause_transition', 'parkinsons_disease'].includes(id)) {
+        delta -= 22;
+        contradictions.push(`Condition is uncommon at age ${age} yrs`);
+      }
+    } else if (age < 40) {
+      if (['migraine', 'endometriosis_pelvic', 'pcos_ovarian_syndrome', 'ibs', 'celiac_malabsorption', 'ectopic_pregnancy_screen', 'ankylosing_spondylitis', 'pneumothorax_screen'].includes(id)) {
+        delta += 5;
+        notes.push(`Age alignment (${age} yrs)`);
+      }
+      if (['giant_cell_arteritis', 'multiple_myeloma', 'waldenstrom_macroglobulinemia', 'parkinsons_disease'].includes(id)) {
+        delta -= 16;
+        contradictions.push(`Condition is rare before age 40 (patient is ${age} yrs)`);
+      } else if (id === 'bph_prostate_enlargement') {
+        delta -= 14;
+      }
+    } else if (age < 65) {
+      if (['biliary_colic_gallbladder', 'gerd', 'peptic_ulcer_disease', 'gout', 'type2_diabetes_hyperglycemia', 'carpal_tunnel', 'sciatica_radiculopathy', 'perimenopause_menopause_transition', 'diverticulitis_llq_screen'].includes(id)) {
+        delta += 5;
+        notes.push(`Age alignment (${age} yrs)`);
+      }
+    } else {
+      if (['knee_hip_oa', 'bph_prostate_enlargement', 'heart_failure_screen', 'atrial_fibrillation_svt', 'acute_coronary_syndrome', 'acute_ischemic_stroke_tia', 'giant_cell_arteritis', 'multiple_myeloma', 'diverticulitis_llq_screen', 'herpes_zoster_shingles', 'parkinsons_disease', 'acute_cholecystitis'].includes(id)) {
+        delta += 9;
+        notes.push(`Age risk alignment (${age} yrs)`);
+      }
+      if (['pcos_ovarian_syndrome', 'ectopic_pregnancy_screen', 'testicular_torsion_screen'].includes(id)) {
+        delta -= 18;
+      }
+    }
+  }
+
+  // B. SLEEP DURATION (DEPRIVATION & HYPERSOMNIA)
+  if (signals.sleepStatus === 'deprived') {
+    if (id === 'sleep_deprivation_stress') {
+      delta += 14;
+      notes.push(`Short sleep (${input.sleepHours} hrs/night)`);
+    } else if (['migraine', 'tension_headache', 'benign_pvcs', 'atrial_fibrillation_svt', 'cluster_headache', 'pots_dysautonomia', 'gerd'].includes(id)) {
+      delta += 6;
+      notes.push(`Sleep deprivation factor (${input.sleepHours} hrs/night)`);
+    }
+  } else if (signals.sleepStatus === 'extended') {
+    if (['hypothyroidism_screen', 'iron_deficiency_anemia', 'vitamin_b12_folate_deficiency', 'viral_mononucleosis_ebv'].includes(id)) {
+      delta += 5;
+      notes.push(`Extended sleep / fatigue pattern (${input.sleepHours} hrs/night)`);
+    }
+  }
+
+  // C. HEIGHT, WEIGHT & BMI
+  const bmi = signals.bmi;
+  if (bmi !== null) {
+    if (bmi >= 30) {
+      if (['gerd', 'biliary_colic_gallbladder', 'acute_cholecystitis', 'pcos_ovarian_syndrome', 'knee_hip_oa', 'plantar_fasciitis', 'gout', 'type2_diabetes_hyperglycemia', 'idiopathic_intracranial_hypertension', 'deep_vein_thrombosis_thrombophilia', 'acute_pulmonary_embolism', 'heart_failure_screen'].includes(id)) {
+        delta += 10;
+        notes.push(`BMI risk alignment (${bmi} kg/m²)`);
+      }
+    } else if (bmi >= 25) {
+      if (['gerd', 'biliary_colic_gallbladder', 'pcos_ovarian_syndrome', 'knee_hip_oa', 'plantar_fasciitis', 'gout', 'type2_diabetes_hyperglycemia', 'heart_failure_screen'].includes(id)) {
+        delta += 6;
+        notes.push(`BMI context (${bmi} kg/m²)`);
+      }
+    } else if (bmi < 18.5) {
+      if (['celiac_malabsorption', 'hyperthyroidism_graves', 'iron_deficiency_anemia', 'vitamin_b12_folate_deficiency', 'hodgkin_non_hodgkin_lymphoma', 'pancreatic_occult_internal_malignancy', 'superior_mesenteric_artery_syndrome', 'ibd_crohns_colitis', 'addisons_adrenal_insufficiency'].includes(id)) {
+        delta += 9;
+        notes.push(`Low BMI context (${bmi} kg/m²)`);
+      }
+    }
+    if (input.heightCm >= 178 && bmi < 21.5) {
+      if (id === 'pneumothorax_screen') {
+        delta += 12;
+        notes.push(`Tall/thin habitus (${input.heightCm} cm, BMI ${bmi})`);
+      } else if (id === 'ehlers_danlos_hypermobility') {
+        delta += 6;
+        notes.push(`Tall/slender habitus (${input.heightCm} cm, BMI ${bmi})`);
+      }
+    }
+  }
+
+  // D. CURRENT MEDICATIONS & IATROGENIC / DRUG-RISK EFFECTS
+  if (posMeds) {
+    if (/\b(nsaid|ibuprofen|naproxen|aspirin|diclofenac|meloxicam|ketorolac|advil|aleve|motrin)\b/.test(posMeds)) {
+      if (['gastritis_dyspepsia', 'peptic_ulcer_disease', 'gerd', 'acute_surgical_abdomen_bleed'].includes(id)) {
+        delta += 14;
+        notes.push('Medication risk: NSAID use');
+      }
+    }
+    if (/\b(antibiotic|amoxicillin|azithromycin|ciprofloxacin|clindamycin|augmentin|doxycycline|cephalexin|fluoroquinolone|levofloxacin)\b/.test(posMeds)) {
+      if (['acute_gastroenteritis', 'vulvovaginal_candidiasis_bv', 'acute_anaphylaxis_angioedema'].includes(id)) {
+        delta += 10;
+        notes.push('Medication context: recent/current antibiotic');
+      }
+      if (/\b(ciprofloxacin|levofloxacin|fluoroquinolone)\b/.test(posMeds) && ['lateral_epicondylitis', 'rotator_cuff_tendinopathy', 'de_quervains_tenosynovitis', 'forearm_tendinopathy_pronator', 'plantar_fasciitis'].includes(id)) {
+        delta += 10;
+        notes.push('Fluoroquinolone tendon risk');
+      }
+    }
+    if (/\b(warfarin|apixaban|eliquis|rivaroxaban|xarelto|clopidogrel|plavix|heparin|blood\s+thinner|anticoagulant)\b/.test(posMeds)) {
+      if (['iron_deficiency_anemia', 'peptic_ulcer_disease', 'acute_surgical_abdomen_bleed', 'immune_thrombocytopenia_itp'].includes(id)) {
+        delta += 10;
+        notes.push('Anticoagulant/antiplatelet bleeding risk');
+      }
+    }
+    if (/\b(birth\s+control|oral\s+contraceptive|estrogen|ocp|hormone\s+(?:replacement|therapy)|hrt)\b/.test(posMeds)) {
+      if (['deep_vein_thrombosis_thrombophilia', 'acute_pulmonary_embolism', 'migraine', 'biliary_colic_gallbladder'].includes(id)) {
+        delta += 11;
+        notes.push('Hormonal/estrogen medication risk');
+      }
+    }
+    if (/\b(prednisone|dexamethasone|hydrocortisone|methylprednisolone|steroid|corticosteroid)\b/.test(posMeds)) {
+      if (['gastritis_dyspepsia', 'peptic_ulcer_disease', 'type2_diabetes_hyperglycemia', 'sleep_deprivation_stress', 'addisons_adrenal_insufficiency'].includes(id)) {
+        delta += 10;
+        notes.push('Medication context: corticosteroid use');
+      }
+    }
+    if (/\b(lisinopril|enalapril|ramipril|captopril|benazepril|ace\s+inhibitor)\b/.test(posMeds)) {
+      if (['acute_bronchitis', 'asthma_reactive_airway', 'acute_anaphylaxis_angioedema'].includes(id)) {
+        delta += 11;
+        notes.push('ACE-inhibitor cough/angioedema risk');
+      }
+    }
+    if (/\b(metformin|omeprazole|pantoprazole|esomeprazole|lansoprazole|ppi|acid\s+blocker)\b/.test(posMeds)) {
+      if (['vitamin_b12_folate_deficiency', 'peripheral_neuropathy'].includes(id)) {
+        delta += 10;
+        notes.push('Medication context: B12-depleting agent (metformin/PPI)');
+      }
+    }
+    if (/\b(furosemide|lasix|hydrochlorothiazide|hctz|chlorthalidone|diuretic)\b/.test(posMeds)) {
+      if (['gout', 'orthostatic_dehydration', 'pots_dysautonomia'].includes(id)) {
+        delta += 11;
+        notes.push('Medication context: diuretic use');
+      }
+    }
+    if (/\b(pseudoephedrine|phenylephrine|adderall|ritalin|amphetamine|albuterol|decongestant|stimulant|caffeine)\b/.test(posMeds)) {
+      if (['benign_pvcs', 'atrial_fibrillation_svt', 'acute_angle_closure_glaucoma', 'sleep_deprivation_stress'].includes(id)) {
+        delta += 10;
+        notes.push('Medication context: stimulant/sympathomimetic');
+      }
+    }
+    if (/\b(opioid|oxycodone|morphine|tramadol|codeine|iron\s+supplement|ferrous)\b/.test(posMeds)) {
+      if (['ibs', 'gastroparesis'].includes(id)) {
+        delta += 6;
+        notes.push('Medication context: GI motility effect');
+      }
+    }
+  }
+
+  // E. EXISTING CONDITIONS, ALLERGIES & MEDICAL HISTORY (NEGATION-SAFE)
+  if (posHistory) {
+    if (/\b(allerg|asthma|eczema|hay\s+fever|atopic|hives|penicillin|peanut|shellfish|latex|pollen|dust\s+mite)\b/.test(posHistory)) {
+      if (['allergic_rhinitis', 'asthma_reactive_airway', 'eczema_hand', 'acute_anaphylaxis_angioedema', 'mcas_mast_cell', 'eosinophilic_gastroenteritis', 'aquagenic_cold_urticaria'].includes(id)) {
+        delta += 10;
+        notes.push('Allergy / atopic history alignment');
+      }
+    }
+    if (/\b(diabet|t1d|t2d|hba1c|insulin)\b/.test(posHistory)) {
+      if (['diabetic_ketoacidosis', 'peripheral_neuropathy', 'gastroparesis', 'uti_cystitis_screen', 'pyelonephritis_kidney_infection', 'cellulitis_skin', 'acute_coronary_syndrome', 'vulvovaginal_candidiasis_bv'].includes(id)) {
+        delta += 12;
+        notes.push('Diabetes history risk alignment');
+      }
+    }
+    if (/\b(hypertension|high\s+blood\s+pressure|hyperlipidemia|high\s+cholesterol|coronary|heart\s+disease|smoker|smoking|tobacco|vaping)\b/.test(posHistory)) {
+      if (['acute_coronary_syndrome', 'acute_ischemic_stroke_tia', 'heart_failure_screen', 'atrial_fibrillation_svt', 'pneumothorax_screen'].includes(id)) {
+        delta += 10;
+        notes.push('Cardiovascular / smoking risk factor');
+      }
+    }
+    if (/\b(lupus|sle|rheumatoid|autoimmune|hashimoto|graves|thyroid|sjogren|celiac)\b/.test(posHistory)) {
+      if (['systemic_lupus_erythematosus', 'rheumatoid_arthritis', 'hypothyroidism_screen', 'hyperthyroidism_graves', 'celiac_malabsorption', 'myasthenia_gravis', 'multiple_sclerosis_optic_neuritis', 'autoimmune_hemolytic_anemia', 'vitamin_b12_folate_deficiency'].includes(id)) {
+        delta += 10;
+        notes.push('Autoimmune / thyroid history alignment');
+      }
+    }
+    if (/\b(hiv|chemo|chemotherapy|transplant|immunosuppress|immunodeficien)\b/.test(posHistory)) {
+      if (['pneumonia_bacterial_viral', 'herpes_zoster_shingles', 'cellulitis_skin', 'bacterial_meningitis_screen', 'septic_arthritis'].includes(id)) {
+        delta += 12;
+        notes.push('Immunocompromised history risk');
+      }
+    }
+    const priorConditionMap: Array<[RegExp, string[], string]> = [
+      [/\b(kidney\s+stone|nephrolith|renal\s+colic)\b/, ['nephrolithiasis_kidney_stone', 'flank_strain_stone'], 'Prior kidney stone history'],
+      [/\b(blood\s+clot|dvt|pulmonary\s+embolism|thrombophilia|factor\s+v)\b/, ['deep_vein_thrombosis_thrombophilia', 'acute_pulmonary_embolism'], 'Prior clot / thrombophilia history'],
+      [/\bmigraine\b/, ['migraine', 'hemiplegic_tac_syndrome'], 'Prior migraine history'],
+      [/\bgout\b/, ['gout'], 'Prior gout history'],
+      [/\b(crohn|ulcerative\s+colitis|ibd)\b/, ['ibd_crohns_colitis'], 'Prior IBD history'],
+      [/\b(gerd|acid\s+reflux|hiatal\s+hernia)\b/, ['gerd', 'gastritis_dyspepsia'], 'Prior reflux / GERD history'],
+      [/\b(endometriosis)\b/, ['endometriosis_pelvic'], 'Prior endometriosis history'],
+      [/\b(pcos|polycystic\s+ovar)\b/, ['pcos_ovarian_syndrome'], 'Prior PCOS history'],
+    ];
+    for (const [rx, ids, note] of priorConditionMap) {
+      if (rx.test(posHistory) && ids.includes(id)) {
+        delta += 12;
+        notes.push(note);
+      }
+    }
+  }
+
+  // F. FAMILY HISTORY (NEGATION-SAFE)
+  if (posFamily) {
+    const familyRules: Array<[RegExp, string[], string]> = [
+      [/\b(endometriosis)\b/, ['endometriosis_pelvic'], 'Family history of endometriosis'],
+      [/\b(migraine)\b/, ['migraine'], 'Family history of migraine'],
+      [/\b(celiac)\b/, ['celiac_malabsorption'], 'Family history of celiac disease'],
+      [/\b(crohn|ulcerative\s+colitis|ibd)\b/, ['ibd_crohns_colitis'], 'Family history of IBD'],
+      [/\b(blood\s+clot|dvt|pe\b|thrombophilia|factor\s+v|embolism)\b/, ['deep_vein_thrombosis_thrombophilia', 'acute_pulmonary_embolism'], 'Family history of blood clots'],
+      [/\b(lupus|autoimmune)\b/, ['systemic_lupus_erythematosus', 'rheumatoid_arthritis', 'celiac_malabsorption', 'hypothyroidism_screen', 'hyperthyroidism_graves'], 'Family history of autoimmune disease'],
+      [/\b(rheumatoid)\b/, ['rheumatoid_arthritis'], 'Family history of rheumatoid arthritis'],
+      [/\b(psoriasis)\b/, ['psoriasis_arthritis'], 'Family history of psoriasis'],
+      [/\b(glaucoma)\b/, ['acute_angle_closure_glaucoma'], 'Family history of glaucoma'],
+      [/\b(kidney\s+stone)\b/, ['nephrolithiasis_kidney_stone'], 'Family history of kidney stones'],
+      [/\b(gout)\b/, ['gout'], 'Family history of gout'],
+      [/\b(diabet)\b/, ['type2_diabetes_hyperglycemia', 'diabetic_ketoacidosis', 'peripheral_neuropathy'], 'Family history of diabetes'],
+      [/\b(heart\s+disease|heart\s+attack|coronary|cardiac|stroke)\b/, ['acute_coronary_syndrome', 'acute_ischemic_stroke_tia', 'heart_failure_screen', 'atrial_fibrillation_svt'], 'Family history of cardiovascular disease'],
+      [/\b(thyroid|hashimoto|graves)\b/, ['hypothyroidism_screen', 'hyperthyroidism_graves'], 'Family history of thyroid disorder'],
+      [/\b(asthma|allerg|eczema)\b/, ['asthma_reactive_airway', 'allergic_rhinitis', 'eczema_hand'], 'Family history of asthma/atopy'],
+      [/\b(colon\s+cancer|colorectal|pancreatic\s+cancer|lymphoma|leukemia|myeloma|malignancy)\b/, ['hodgkin_non_hodgkin_lymphoma', 'acute_chronic_leukemia', 'multiple_myeloma', 'pancreatic_occult_internal_malignancy', 'ibd_crohns_colitis'], 'Family history of cancer / hematologic malignancy'],
+      [/\b(ehlers|hypermobilit)\b/, ['ehlers_danlos_hypermobility'], 'Family history of EDS/hypermobility'],
+      [/\b(ankylosing|spondylitis)\b/, ['ankylosing_spondylitis'], 'Family history of ankylosing spondylitis'],
+      [/\b(mediterranean\s+fever|fmf)\b/, ['familial_mediterranean_fever'], 'Family history of FMF'],
+      [/\b(porphyria)\b/, ['acute_intermittent_porphyria'], 'Family history of porphyria'],
+      [/\b(wilson)\b/, ['wilson_disease'], 'Family history of Wilson disease'],
+      [/\b(fabry)\b/, ['fabry_disease'], 'Family history of Fabry disease'],
+      [/\b(meniere)\b/, ['menieres_disease'], 'Family history of Meniere disease'],
+    ];
+    for (const [rx, ids, note] of familyRules) {
+      if (rx.test(posFamily) && ids.includes(id)) {
+        delta += 12;
+        notes.push(note);
+      }
+    }
+  }
+
+  // G. SYMPTOM FREQUENCY (EPISODIC VS CONTINUOUS/PROGRESSIVE)
+  if (posFreq) {
+    const isEpisodic = /\b(intermittent|episodic|comes?\s+and\s+goes?|on\s+and\s+off|paroxysmal|cyclic|cyclical|periodic|occasional|flare)\b/.test(posFreq);
+    const isConstant = /\b(constant|continuous|nonstop|non[-\s]?stop|persistent|progressive|worsening|steady|unrelenting|all\s+day)\b/.test(posFreq);
+    if (isEpisodic && ['migraine', 'cluster_headache', 'biliary_colic_gallbladder', 'ibs', 'benign_pvcs', 'atrial_fibrillation_svt', 'bppv', 'gout', 'asthma_reactive_airway', 'nephrolithiasis_kidney_stone', 'cyclic_vomiting_syndrome', 'familial_mediterranean_fever', 'acute_intermittent_porphyria', 'menieres_disease'].includes(id)) {
+      delta += 8;
+      notes.push(`Episodic frequency pattern (${input.symptomFrequency?.trim()})`);
+    } else if (isConstant && ['acute_cholecystitis', 'appendicitis_rlq_screen', 'pyelonephritis_kidney_infection', 'pneumonia_bacterial_viral', 'bacterial_meningitis_screen', 'vestibular_neuritis', 'ibd_crohns_colitis', 'hodgkin_non_hodgkin_lymphoma', 'pancreatic_occult_internal_malignancy', 'gerd', 'peptic_ulcer_disease', 'cervical_radiculopathy', 'sciatica_radiculopathy', 'ankylosing_spondylitis'].includes(id)) {
+      delta += 8;
+      notes.push(`Persistent/progressive frequency (${input.symptomFrequency?.trim()})`);
+    }
+  }
+
+  // H. BODY DIAGRAM VIEW (FRONT VS BACK) — gentle tie-breaker only
+  if (input.bodyView === 'back') {
+    if (['lumbar_strain', 'sciatica_radiculopathy', 'ankylosing_spondylitis', 'pyelonephritis_kidney_infection', 'nephrolithiasis_kidney_stone', 'flank_strain_stone', 'acute_pancreatitis', 'cervical_strain', 'cervical_radiculopathy', 'rotator_cuff_tendinopathy', 'herpes_zoster_shingles', 'tension_headache'].includes(id)) {
+      delta += 6;
+    }
+  } else if (input.bodyView === 'front') {
+    if (['acute_coronary_syndrome', 'acute_pericarditis', 'costochondritis', 'gerd', 'gastritis_dyspepsia', 'peptic_ulcer_disease', 'ibs', 'appendicitis_rlq_screen', 'biliary_colic_gallbladder', 'acute_cholecystitis', 'sinusitis', 'conjunctivitis', 'acute_angle_closure_glaucoma', 'ectopic_pregnancy_screen', 'uti_cystitis_screen', 'testicular_torsion_screen'].includes(id)) {
+      delta += 4;
+    }
+  }
+
+  // Keep context adjustments capped so symptoms & anatomy remain primary drivers
+  return {
+    delta: Math.max(-24, Math.min(34, delta)),
+    notes,
+    contradictions,
+  };
+}
+
+interface ConstellationMatch {
+  bonus: number;
+  isEmergency: boolean;
+  label?: string;
+}
+
+/**
+ * Generalized, clinically grounded symptom-constellation recognizer.
+ * Bridges everyday patient phrasing with high-acuity emergencies, frequently masked
+ * specialty conditions, and multi-feature rare syndromes — using paired findings
+ * (never single generic words) and strictly positive (negation-stripped) text.
+ */
+function evaluateClinicalConstellations(
+  id: string,
+  posText: string,
+  input: AnonymizedClinicalInput,
+  signals: ExtractedClinicalSignals
+): ConstellationMatch {
+  const t = posText.toLowerCase();
+  const none: ConstellationMatch = { bonus: 0, isEmergency: false };
+  if (!t) return none;
+
+  const has = (rx: RegExp) => rx.test(t);
+  const emergency = (bonus: number, label: string): ConstellationMatch => ({
+    bonus,
+    isEmergency: true,
+    label,
+  });
+  const boost = (bonus: number, label: string): ConstellationMatch => ({
+    bonus,
+    isEmergency: false,
+    label,
+  });
+
+  switch (id) {
+    // --- CRITICAL EMERGENCIES ---
+    case 'acute_coronary_syndrome': {
+      const chest = has(/\b(chest|breastbone|sternum|substernal)\b/) &&
+        has(/\b(pressure|tight|tightness|heavy|heaviness|squeezing|crushing|elephant|vise|gripping|weight)\b/);
+      const rad = has(/\b(left\s+arm|arm|jaw|neck|left\s+shoulder|shoulder|back)\b/);
+      const auto = has(/\b(cold\s+sweat|sweat\w*|diaphores\w*|clammy|nause\w*|short\w*\s+of\s+breath|breathless)\b/);
+      const exert = has(/\b(shovel\w*|stairs|uphill|walk\w*|exert\w*|climbing|exercise)\b/);
+      if (chest && ((rad && auto) || (rad && exert) || (auto && exert))) {
+        return emergency(145, 'Acute cardiac ischemia constellation (pressure + radiation/diaphoresis/exertion)');
+      }
+      if (chest && (rad || auto)) {
+        return emergency(105, 'Possible acute coronary constellation');
+      }
+      return none;
+    }
+    case 'acute_ischemic_stroke_tia': {
+      // Evaluate the patient's own narrative (excluding compound checkbox label text
+      // like "Facial drooping, slurred speech, or sudden one-sided weakness") so Bell's palsy
+      // and cyclical hemiplegic migraine mimics are never falsely overridden by checkbox text.
+      const nar = stripNegatedHistoryPhrases(input.freeTextDescription || '');
+      const isHemiplegicMimic =
+        /\b(hemiplegic|cyclical\s+reversible|reversible\s+migraine|gradual\s+aura|mimics?\s+stroke)\b/i.test(
+          `${nar} ${input.medicalHistory || ''}`
+        );
+      if (isHemiplegicMimic) return none;
+      const face = /\b(face|facial|mouth|corner\s+of\s+(?:my\s+)?mouth)\b[\s\S]{0,40}\b(droop\w*|lopsided|sag\w*)\b/.test(nar);
+      const speech = /\b(slurr\w*|garbled|could\s+not\s+find\s+(?:my\s+)?words|trouble\s+speaking|word[-\s]?finding|aphasia)\b/.test(nar);
+      const limb = /\b(arm|hand|leg|side)\b[\s\S]{0,40}\b(weak\w*|limp|heavy|numb\w*|dropped)\b/.test(nar);
+      const hits = Number(face) + Number(speech) + Number(limb);
+      if (hits >= 2) {
+        return emergency(150, 'FAST focal neurologic deficit constellation');
+      }
+      return none;
+    }
+    case 'acute_anaphylaxis_angioedema': {
+      const swelling = has(/\b(lip|lips|tongue|throat|face|eyelid)\b[\s\S]{0,50}\b(swell\w*|swollen|balloon\w*|closing|tight|hoarse)\b/);
+      const systemic = has(/\b(hives|welts|wheez\w*|struggl\w*\s+to\s+breathe|can'?t\s+breathe|tight\s+throat|peanut|nut|shellfish|bee\s+sting|sting|allerg\w*)\b/);
+      if (swelling && systemic) {
+        return emergency(155, 'Airway/mucocutaneous anaphylaxis constellation');
+      }
+      return none;
+    }
+    case 'acute_pulmonary_embolism': {
+      const resp = has(/\b(short\w*\s+of\s+breath|breathless|gasped|gasp\w*|air|chest\s+stab|sharp\s+pain[\s\S]{0,30}breath|pleuritic|deep\s+breath)\b/);
+      const risk = has(/\b(flight|flew|long\s+(?:flight|trip|drive)|surgery|immobil\w*|calf\s+(?:was\s+)?swoll\w*|dvt|blood\s+clot|coughed\s+up[\s\S]{0,20}blood|hemoptysis|streak\s+of\s+blood|birth\s+control|contraceptive|estrogen)\b/) ||
+        /\b(birth\s+control|oral\s+contraceptive|estrogen|ocp|hrt)\b/i.test(input.medications || '');
+      if (resp && risk) {
+        return emergency(145, 'Acute PE risk + dyspnea/pleuritic chest pain constellation');
+      }
+      return none;
+    }
+    case 'acute_surgical_abdomen_bleed': {
+      const bleed = has(/\b(coffee[-\s]?ground|black[\s\S]{0,15}(?:tarry|sticky)\s+stool|tarry\s+stool|melena|vomit\w*[\s\S]{0,25}blood|hematemesis)\b/);
+      const perit = has(/\b(rock[-\s]?hard|board[-\s]?like|rigid)\b[\s\S]{0,30}\b(belly|abdom\w*|stomach)\b/);
+      if (bleed || perit) {
+        return emergency(150, 'Upper GI hemorrhage / surgical abdomen red flag');
+      }
+      return none;
+    }
+    case 'pneumothorax_screen': {
+      const sudden = has(/\b(sudden|suddenly)\b[\s\S]{0,45}\b(sharp|stabbing|tearing)\b[\s\S]{0,45}\b(chest|lung|side)\b/);
+      const breath = has(/\b(winded|short\w*\s+of\s+breath|can'?t\s+catch\s+(?:my\s+)?breath|struggl\w*\s+to\s+breathe|inhale|breath\s+in|every\s+breath|deep\s+breath)\b/);
+      const habitus = input.heightCm >= 178 && signals.bmi !== null && signals.bmi < 21.5;
+      if (sudden && breath && (habitus || has(/\b(tall|skinny|thin|at\s+rest|couch|sitting|coughing\s+hard)\b/))) {
+        return emergency(145, 'Spontaneous pneumothorax acute pleuritic constellation');
+      }
+      if (sudden && breath) {
+        return boost(70, 'Sudden unilateral pleuritic pain + dyspnea');
+      }
+      return none;
+    }
+    case 'heart_failure_screen': {
+      const orthopnea = has(/\b(lying\s+flat|lie\s+flat|three\s+pillows|extra\s+pillows|two\s+pillows|recliner|propped\s+up|waking?\s+up\s+gasping|gasping\s+for\s+air)\b/);
+      const edema = has(/\b(both\s+ankles|ankles?\s+(?:are\s+)?(?:swollen|puffy)|pitting|leave[s]?\s+(?:finger\s+)?(?:dents|pits)|gained\s+\d+\s*(?:lb|pound|kg))\b/);
+      if (orthopnea && edema) {
+        return emergency(140, 'Orthopnea + bilateral edema fluid overload constellation');
+      }
+      if (orthopnea || edema) {
+        return boost(65, 'Cardiopulmonary volume overload feature');
+      }
+      return none;
+    }
+    case 'bacterial_meningitis_screen': {
+      const fever = has(/\b(fever|10[1-4](?:\.\d)?\s*f?|39|40)\b/);
+      const neck = has(/\b(stiff\s+neck|board[-\s]?stiff|chin\s+to\s+(?:my\s+)?chest|neck[\s\S]{0,25}(?:stiff|will\s+not\s+bend|won'?t\s+bend))\b/);
+      const cns = has(/\b(light\s+hurts|photophobia|confused|confusion|drowsy|sleepy|purplish\s+dots|petechi\w*|non[-\s]?blanch\w*|not\s+fade\s+when\s+pressed)\b/);
+      if (fever && neck && cns) {
+        return emergency(155, 'Classic bacterial meningitis triad/petechiae');
+      }
+      if (fever && neck) {
+        return emergency(115, 'Fever + nuchal rigidity red flag');
+      }
+      return none;
+    }
+    case 'septic_arthritis': {
+      const joint = has(/\b(knee|hip|ankle|elbow|wrist|shoulder|joint)\b/);
+      const hot = has(/\b(scorching\s+hot|hot|red|massively\s+swollen|swollen)\b/);
+      const move = has(/\b(tiniest\s+wiggle|tiny\s+move|moves?\s+it\s+even|half\s+an\s+inch|unable\s+to\s+move|excruciating[\s\S]{0,30}move)\b/);
+      const fever = has(/\b(fever|chills|10[1-4](?:\.\d)?\s*f?)\b/);
+      if (joint && hot && fever && move) {
+        return emergency(150, 'Acute hot monoarthritis + systemic fever/chills');
+      }
+      if (joint && hot && fever && has(/\bsingle\s+knee|one\s+(?:single\s+)?knee|right\s+knee|left\s+knee\b/)) {
+        return emergency(115, 'Febrile monoarthritis screen');
+      }
+      return none;
+    }
+    case 'diabetic_ketoacidosis': {
+      const breath = has(/\b(fruity|acetone|sweet[\s\S]{0,15}breath|kussmaul|deep\s+fast\s+(?:panting|gasping)|gasping\s+breaths)\b/);
+      const insulin = has(/\b(insulin|type\s*1\s*diabet|dka|ketoacidosis)\b/) ||
+        /\b(type\s*1\s*diabet|insulin)\b/i.test(input.medicalHistory || '');
+      if (breath && insulin) {
+        return emergency(155, 'DKA metabolic ketoacidosis constellation');
+      }
+      if (breath) {
+        return emergency(110, 'Fruity/acetone breath or Kussmaul respiration');
+      }
+      return none;
+    }
+    case 'subarachnoid_thunderclap': {
+      if (has(/\b(thunderclap|worst\s+headache\s+of\s+(?:my\s+)?(?:entire\s+)?life|worst\s+pain\s+of\s+my\s+life|peak(?:ed)?[\s\S]{0,20}seconds?|hit\s+the\s+back\s+of\s+my\s+head\s+with\s+a\s+bat|explosive[\s\S]{0,25}headache)\b/)) {
+        return emergency(150, 'Thunderclap maximal-onset headache red flag');
+      }
+      return none;
+    }
+    case 'atrial_fibrillation_svt': {
+      const chaos = has(/\b(irregular\w*|chaotic|fish\s+flopping|erratic)\b/);
+      const fastHr = has(/\b(1[3-9]\d|2\d\d)\s*(?:bpm|beats\s+per\s+minute)?\b/);
+      if (chaos && (fastHr || has(/\b(pulse|heart|heartbeat|racing)\b/))) {
+        return boost(105, 'Irregular rapid tachyarrhythmia constellation');
+      }
+      if (fastHr) return boost(72, 'Sustained rapid heart rate >= 130 bpm');
+      return none;
+    }
+    case 'deep_vein_thrombosis_thrombophilia': {
+      const limb = has(/\b(left|right|one[-\s]?sided|unilateral)\s+(?:lower\s+leg|calf|leg|thigh)\b/);
+      const signs = has(/\b(swollen|swelling|bigger\s+than)\b/) && has(/\b(warm|red|tender|throbs|pain)\b/);
+      const risk = has(/\b(flight|road\s+trip|international\s+flight|car\s+for|immobil\w*|surgery|blood\s+clot)\b/) ||
+        /\b(estrogen|birth\s+control|oral\s+contraceptive)\b/i.test(input.medications || '') ||
+        /\b(clot|dvt|thrombophilia|factor\s+v)\b/i.test(input.familyHistory || '');
+      if (limb && signs && risk) {
+        return boost(115, 'Unilateral limb swelling + DVT provocation risk');
+      }
+      if (limb && signs) return boost(80, 'Unilateral warm swollen calf/leg');
+      return none;
+    }
+
+    // --- HIGH-SPECIFICITY ACUTE & SPECIALTY ---
+    case 'acute_cholecystitis': {
+      const ruq = has(/\b(right\s+ribs?|right\s+upper|under\s+(?:my\s+)?right\s+rib|murphy)\b/);
+      const cont = has(/\b(constant|unrelenting|not\s+let\s+up|lasting\s+all\s+night|1[2-9]\s*hours|2\d\s*hours)\b/);
+      const fever = has(/\b(fever|chills|10[1-3](?:\.\d)?\s*f?)\b/);
+      if (ruq && cont && fever) return boost(120, 'Persistent RUQ pain + fever (cholecystitis)');
+      return none;
+    }
+    case 'acute_pancreatitis': {
+      const epi = has(/\b(upper\s+(?:stomach|belly)|epigastric)\b/);
+      const back = has(/\b(straight\s+(?:through\s+)?to\s+(?:my\s+)?(?:mid[-\s]?)?back|radiat\w*\s+(?:straight\s+)?to\s+(?:my\s+)?back)\b/);
+      const lean = has(/\b(curled\s+forward|leaning\s+forward|lean\s+forward)\b/);
+      if (epi && back && (lean || has(/\b(vomit\w*|retching|alcohol)\b/))) {
+        return boost(115, 'Epigastric pain boring to back + vomiting/positional relief');
+      }
+      return none;
+    }
+    case 'pneumonia_bacterial_viral': {
+      const fever = has(/\b(10[2-4](?:\.\d)?\s*f?|high\s+fever|shaking\s+chills|shivering\s+chills)\b/);
+      const sputum = has(/\b(rusty|rust[-\s]?colored|yellow[-\s]?green|thick[\s\S]{0,15}phlegm|productive\s+cough)\b/);
+      const pleuritic = has(/\b(chest\s+pain\s+(?:when\s+)?breath\w*|side[-\s]?chest\s+pain|shallow\s+breathing|breathless\s+walking)\b/);
+      if (fever && sputum && pleuritic) return boost(120, 'High fever + purulent/rusty sputum + pleuritic pain');
+      if (fever && sputum) return boost(80, 'High fever + productive sputum');
+      return none;
+    }
+    case 'ibd_crohns_colitis': {
+      const bloody = has(/\b(bloody\s+(?:diarrhea|loose\s+stools?|stools?))\b/);
+      const chronic = has(/\b(months?|weeks?|waking\s+(?:me\s+)?at\s+(?:night|3\s*am)|nocturnal|mouth\s+ulcers|weight\s+loss|lost\s+\d+\s*pounds?|urgency)\b/);
+      if (bloody && chronic) return boost(125, 'Chronic bloody stools + nocturnal/systemic IBD features');
+      return none;
+    }
+    case 'vestibular_neuritis': {
+      const cont = has(/\b(non[-\s]?stop|nonstop|all\s+day\s+long|24\s*hours?\s+straight|relentless)\b/) &&
+        has(/\b(vertigo|spinning|dizziness)\b/);
+      const uri = has(/\b(after\s+a\s+cold|viral|cold|bouncing\s+eyes|leaning\s+right|nystagmus|walk\s+straight)\b/);
+      if (cont && uri) return boost(105, 'Continuous post-viral vertigo constellation');
+      return none;
+    }
+    case 'cervical_radiculopathy': {
+      const neck = has(/\b(neck)\b/);
+      const rad = has(/\b(shooting|sending|radiat\w*|pinched\s+nerve)\b/) &&
+        has(/\b(shoulder|arm|forearm|hand|thumb|index|fingers?)\b/);
+      const neuro = has(/\b(numb\w*|tingl\w*|electric|burning)\b/);
+      if (neck && rad && neuro) return boost(105, 'Cervical dermatomal radiculopathy pattern');
+      return none;
+    }
+    case 'cellulitis_skin': {
+      const skin = has(/\b(spreading|expanding)\b[\s\S]{0,40}\b(red|warm|hot|tender|patch\s+of\s+skin)\b/);
+      const trigger = has(/\b(scrape|cut|bug\s+bite|wound|glossy|fever|10[0-2])\b/);
+      if (skin && trigger) return boost(110, 'Expanding warm erythematous skin infection');
+      return none;
+    }
+    case 'guillain_barre_syndrome': {
+      const post = has(/\b(after\s+(?:a\s+)?(?:food\s+poisoning|stomach\s+bug|diarrhea|virus|infection))\b/);
+      const ascend = has(/\b(creeping\s+upward|climb(?:ed|ing)?\s+(?:steadily\s+)?upward|ascending|spreading\s+up|feet[\s\S]{0,50}(?:calves|thighs|knees|legs))\b/);
+      if (post && ascend) return emergency(145, 'Post-infectious ascending symmetric weakness (GBS)');
+      return none;
+    }
+    case 'multiple_sclerosis_optic_neuritis': {
+      const optic = has(/\b(colors?\s+look\s+washed\s+out|washed\s+out[\s\S]{0,30}eye|ache\s+behind\s+(?:the\s+)?eye[\s\S]{0,30}(?:look|move)\s+side\s+to\s+side)\b/);
+      const lhermitte = has(/\b(electric\s+(?:zap|shock|jolt)[\s\S]{0,30}down\s+(?:my\s+)?spine)\b/);
+      if (optic && lhermitte) return boost(135, 'Optic neuritis + Lhermitte sign');
+      if (optic || lhermitte) return boost(95, 'Demyelinating optic neuritis or Lhermitte sign');
+      return none;
+    }
+    case 'typhoid_enteric_fever': {
+      const travel = has(/\b(travel\w*|street\s+food|south\s+asia|india|bangladesh|pakistan)\b/);
+      const step = has(/\b(step[-\s]?by[-\s]?step|stepwise|rose\s+spots|salmon[\s\S]{0,15}spots|slow\s+(?:pulse|heart\s+rate)|bradycardia)\b/);
+      if (step && (travel || has(/\bfever\b/))) return boost(115, 'Stepwise enteric fever / rose spots / relative bradycardia');
+      return none;
+    }
+    case 'chikungunya_arbovirus': {
+      const mosq = has(/\b(mosquito|tropical|trip|travel|abroad)\b/);
+      const joint = has(/\b(wrists?|fingers?|ankles?)\b[\s\S]{0,55}\b(swelling|swollen|stiffness|stiff|pain|hunched\s+over|bent\s+over)\b/);
+      if (mosq && joint && has(/\bfever\b/)) return boost(135, 'Post-travel mosquito-borne severe symmetric polyarthritis');
+      return none;
+    }
+    case 'ovarian_torsion_screen': {
+      if (has(/\b(sudden|abrupt|after\s+exercis|workout\s+class)\b/) && has(/\b(pelvi[cs]|lower\s+(?:right|left))\b/) && has(/\b(vomit\w*|knife[-\s]?like|twisted|unbearable)\b/) && has(/\bnegative\s+pregnancy\b/)) {
+        return emergency(125, 'Acute unilateral adnexal pain + vomiting (negative pregnancy test)');
+      }
+      return none;
+    }
+    case 'pelvic_inflammatory_disease': {
+      if (has(/\b(yellow[-\s]?green|foul[\s\S]{0,20}discharge)\b/) && has(/\b(fever|10[1-3])\b/) && has(/\b(pelvic|lower\s+belly)\b/)) {
+        return boost(115, 'Purulent discharge + fever + pelvic tenderness (PID)');
+      }
+      return none;
+    }
+    case 'giant_cell_arteritis': {
+      if (input.ageYears >= 50 && has(/\b(temple|scalp\s+(?:hurts|painful)[\s\S]{0,25}(?:comb|brush)|jaw\s+(?:tires|aches)[\s\S]{0,25}chew)\b/)) {
+        return boost(100, 'Age >=50 temporal headache + scalp tenderness/jaw claudication');
+      }
+      return none;
+    }
+    case 'sciatica_radiculopathy': {
+      if (has(/\b(buttock|thigh|calf|toes?|leg)\b/) && has(/\b(shooting|electric|pins\s+and\s+needles|radiat\w*)\b/) && has(/\b(back|lumbar)\b/)) {
+        return boost(85, 'Radiating lumbosacral radicular leg pain');
+      }
+      return none;
+    }
+    case 'ankylosing_spondylitis': {
+      if (has(/\b(morning|second\s+half\s+of\s+the\s+night)\b/) && has(/\b(better\s+after\s+(?:jogging|exercise|stretch|moving)|worse\s+resting|improves?\s+with\s+exercise)\b/)) {
+        return boost(105, 'Inflammatory axial back pain improving with exercise');
+      }
+      return none;
+    }
+    case 'rheumatoid_arthritis': {
+      if (has(/\b(symmetr\w*|both\s+hands)\b/) && has(/\b(knuckles?|wrists?|middle\s+finger)\b/) && has(/\b(60|90|over\s+an\s+hour|hour)\s*(?:minutes?)?\b/)) {
+        return boost(85, 'Symmetric small-joint synovitis with prolonged morning stiffness');
+      }
+      return none;
+    }
+    case 'viral_mononucleosis_ebv': {
+      if (has(/\b(exhaustion|fatigue)\b/) && has(/\b(swollen\s+glands|neck\s+nodes|back\s+of\s+my\s+neck)\b/) && has(/\b(sore\s+throat|left\s+ribs?|spleen)\b/)) {
+        return boost(90, 'Mononucleosis triad (fatigue + pharyngitis + posterior adenopathy/splenomegaly)');
+      }
+      return none;
+    }
+    case 'gastritis_dyspepsia': {
+      const hasNsaid = /\b(ibuprofen|naproxen|nsaid|aspirin)\b/i.test(`${t} ${input.medications || ''}`);
+      if (hasNsaid && has(/\b(upper\s+stomach|raw|irritated|gnawing)\b/)) {
+        return boost(68, 'NSAID-associated epigastric gastritis');
+      }
+      return none;
+    }
+    case 'interstitial_cystitis_bladder': {
+      if (has(/\b(negative\s+culture|urine\s+cultures?\s+(?:came\s+back\s+)?(?:completely\s+)?negative|no\s+bacteria|sterile)\b/) && has(/\b(bladder|peeing|urinating|pelvic)\b/)) {
+        return boost(95, 'Sterile-culture chronic bladder filling/voiding pain');
+      }
+      return none;
+    }
+    case 'eyelid_stye_blepharitis': {
+      if (has(/\b(lash\s+line|eyelid\s+edge|pimple[\s\S]{0,20}eyelid|bump[\s\S]{0,20}eyelid)\b/)) {
+        return boost(75, 'Focal lash-line eyelid nodule (hordeolum/stye)');
+      }
+      return none;
+    }
+
+    // --- RARE / MULTI-FEATURE PATHOGNOMONIC CONSTELLATIONS ---
+    case 'csf_leak_intracranial_hypotension': {
+      if (has(/\b(standing\s+upright|when\s+i\s+stand|upright)\b/) && has(/\b(melts?\s+away|goes?\s+away|completely\s+better|relieved?)\b[\s\S]{0,45}\b(lie\s+(?:completely\s+)?flat|lying\s+flat)\b/) && has(/\bheadache\b/)) {
+        return boost(135, 'Orthostatic headache resolving supine (CSF leak)');
+      }
+      return none;
+    }
+    case 'mals_vascular': {
+      if (has(/\b(scared\s+to\s+eat|fear\s+of\s+eating|whooshing\s+sound|bruit)\b/) && has(/\b(after\s+eating|under\s+my\s+breastbone|upper\s+belly)\b/) && has(/\b(hunch\s+over|exhale|lean\s+forward)\b/)) {
+        return boost(135, 'Postprandial epigastric pain + food fear/bruit/exhalation relief (MALS)');
+      }
+      return none;
+    }
+    case 'acnes_nerve_entrapment': {
+      if (has(/\b(fingernail[-\s]?sized|fingertip|one\s+exact\s+spot|pinpoint)\b/) && has(/\b(tense\s+my\s+abs|lift\s+my\s+head|carnett|outer\s+belly\s+muscle)\b/)) {
+        return boost(145, 'Positive Carnett localized abdominal wall nerve entrapment (ACNES)');
+      }
+      return none;
+    }
+    case 'eosinophilic_gastroenteritis': {
+      const hasAtopy = /\b(eczema|asthma|allerg\w*)\b/i.test(`${t} ${input.conditionsAndAllergies || ''}`);
+      if (has(/\b(food[\s\S]{0,30}(?:gets?\s+)?stuck|steak\s+and\s+bread|dysphagia|impaction)\b/) && hasAtopy) {
+        return boost(135, 'Atopic dysphagia / solid-food impaction (EoE)');
+      }
+      return none;
+    }
+    case 'superior_mesenteric_artery_syndrome': {
+      if (has(/\b(green\s+bilious|bilious\s+fluid|bilious\s+vomit)\b/) && has(/\b(left\s+side|knees\s+to\s+(?:my\s+)?chest|knee[-\s]?chest)\b/)) {
+        return boost(145, 'Weight-loss bilious emesis relieved left-lateral/knee-chest (SMA)');
+      }
+      return none;
+    }
+    case 'moyamoya_vasculopathy': {
+      if (has(/\b(hyperventilat\w*|blowing\s+on\s+hot\s+soup|cry\s+hard|play\s+the\s+flute)\b/) && has(/\b(weak|slurs?|mini[-\s]?stroke|tia|stroke)\b/)) {
+        return boost(145, 'Hyperventilation-provoked transient ischemia (Moyamoya)');
+      }
+      return none;
+    }
+    case 'autoimmune_hemolytic_anemia': {
+      if (has(/\b(pale|anemia)\b/) && has(/\b(yellow|amber\s+urine|dark\s+amber)\b/) && has(/\b(purple\s+in\s+cold|cold\s+weather|cold\s+agglutinin)\b/)) {
+        return boost(130, 'Hemolysis (pallor + jaundice/dark urine) + cold acrocyanosis');
+      }
+      return none;
+    }
+    case 'systemic_al_amyloidosis': {
+      if (has(/\b(tongue[\s\S]{0,35}(?:bulky|enlarged|teeth\s+marks)|macroglossia|bruises?\s+around\s+both\s+eyes|periorbital\s+purpura|raccoon\s+eyes)\b/) && has(/\b(foamy\s+urine|carpal\s+tunnel|swelling|edema)\b/)) {
+        return boost(140, 'Macroglossia / periorbital purpura + nephrotic/amyloid signs');
+      }
+      return none;
+    }
+    case 'fabry_disease': {
+      if (has(/\b(never\s+sweat|hypohidrosis|don'?t\s+sweat)\b/) && has(/\b(burning\s+pain[\s\S]{0,30}(?:hands|feet)|dark\s+red\s+spots|angiokeratoma|foamy\s+urine)\b/)) {
+        return boost(140, 'Acroparesthesia + hypohidrosis + angiokeratoma/proteinuria (Fabry)');
+      }
+      return none;
+    }
+    case 'trimethylaminuria': {
+      if (has(/\b(smell\w*\s+(?:strongly\s+)?like\s+(?:rotting\s+)?fish|fish\s+odor|fishy\s+odor)\b/)) {
+        return boost(145, 'Characteristic fishy body/urine odor (trimethylaminuria)');
+      }
+      return none;
+    }
+    case 'cyclic_vomiting_syndrome': {
+      if (has(/\b(every\s+\d+\s*(?:weeks?|months?)|like\s+clockwork)\b/) && has(/\b(throw\s+up|vomiting)\b/) && has(/\b(healthy\s+in\s+between|normal\s+with\s+zero|normal\s+in\s+between|totally\s+normal)\b/)) {
+        return boost(135, 'Stereotypic episodic vomiting with healthy symptom-free intervals (CVS)');
+      }
+      return none;
+    }
+    case 'familial_mediterranean_fever': {
+      if (has(/\b(mediterranean|armenian|turkish|sephardic|arab)\b/) && has(/\b(every\s+few\s+weeks|periodic\s+fever)\b/) && has(/\b(fever|serositis|belly\s+pain|chest\s+pain)\b/)) {
+        return boost(135, 'Periodic self-limited febrile serositis + heritage (FMF)');
+      }
+      return none;
+    }
+    case 'hereditary_angioedema': {
+      if (has(/\b(zero\s+hives|no\s+hives|without\s+hives)\b/) && has(/\b(antihistamines?|benadryl)[\s\S]{0,25}(?:nothing|don'?t|didn'?t|failed)\b/) && has(/\b(swelling|cramps)\b/)) {
+        return boost(135, 'Non-pruritic antihistamine-refractory angioedema (HAE)');
+      }
+      return none;
+    }
+    case 'crps_reflex_sympathetic': {
+      if (has(/\b(fracture|sprain|cast|surgery)\b/) && has(/\b(bedsheet\s+(?:barely\s+)?grazes|allodynia|mottled|fast\s+nail\s+growth|icy\s+cold\s+then\s+sweaty)\b/)) {
+        return boost(125, 'Post-trauma allodynia + autonomic/trophic changes (CRPS)');
+      }
+      return none;
+    }
+    case 'erythromelalgia': {
+      if (has(/\b(fiery\s+red|blazing\s+hot|burning)\b/) && has(/\b(ice\s+water|cold\s+water|cooling)\b/) && has(/\b(feet|hands)\b/)) {
+        return boost(125, 'Warm-triggered burning erythema relieved by ice water');
+      }
+      return none;
+    }
+    case 'waldenstrom_macroglobulinemia': {
+      if (has(/\b(thick\s+blood|hyperviscosity)\b/) && has(/\b(nosebleeds?|bleeding\s+gums|blurred\s+vision)\b/)) {
+        return boost(125, 'Hyperviscosity mucosal bleeding + visual blur');
+      }
+      return none;
+    }
+    case 'hemiplegic_tac_syndrome': {
+      if (has(/\b(hemiplegic|weakness[\s\S]{0,40}before[\s\S]{0,30}headache|creeping\s+tingling[\s\S]{0,30}weakness[\s\S]{0,40}headache)\b/)) {
+        return boost(115, 'Reversible motor aura preceding migraine headache');
+      }
+      return none;
+    }
+    case 'bells_palsy': {
+      const forehead = has(/\b(unable\s+to\s+(?:close|raise|wrinkle)|can'?t\s+(?:close|raise|wrinkle))\b[\s\S]{0,35}\b(eye|eyebrow|forehead)\b/);
+      const lower = has(/\b(smile[\s\S]{0,15}(?:crooked|lopsided)|food\s+pockets|droop\w*)\b/);
+      if (forehead && lower) {
+        return boost(130, 'Peripheral facial nerve palsy involving upper forehead + smile');
+      }
+      return none;
+    }
+    case 'nephrolithiasis_kidney_stone': {
+      const colic = has(/\b(colic|colicky|waves\s+of[\s\S]{0,20}pain)\b/);
+      const groin = has(/\b(groin|testicle|inner\s+thigh)\b/);
+      const hema = has(/\b(blood\s+in\s+urine|pink\s+(?:bloody\s+)?pee|bloody\s+pee|hematuria|rusty\s+urine)\b/);
+      const restless = has(/\b(cannot\s+sit\s+still|can'?t\s+sit\s+still|writhing)\b/);
+      if ((colic || restless) && (groin || hema)) {
+        return boost(130, 'Acute ureteral colic radiating to groin / hematuria');
+      }
+      return none;
+    }
+    case 'ulnar_wrist_tfcc_guyon': {
+      const ulnar = has(/\b(pinky\s+side|ulnar\s+side|ring\s+finger\s+and\s+pinky|ring\s+and\s+pinky)\b/);
+      if (ulnar && has(/\bwrist\b/)) {
+        return boost(95, 'Ulnar-sided wrist / ring-and-pinky distribution');
+      }
+      return none;
+    }
+    case 'orthostatic_dehydration': {
+      const heat = has(/\b(heat|hot\s+weather|9\d\s*degree|forgot\s+to\s+drink|barely\s+drinking|dehydrat\w*|sweating\s+heavily|diarrhea|vomiting)\b/);
+      const signs = has(/\b(dark\s+yellow|concentrated\s+urine|parched|dry\s+mouth|dizzy\s+standing|lightheaded\s+standing|black\s+spots)\b/);
+      if (heat && signs) {
+        return boost(115, 'Acute volume-depletion orthostatic lightheadedness');
+      }
+      return none;
+    }
+    case 'varicocele_hydrocele_scrotal': {
+      const classic = has(/\b(bag\s+of\s+worms|shrinks?\s+(?:completely\s+)?(?:flat\s+)?when\s+i\s+lie\s+down|heavy\s+and\s+dull\s+after\s+standing)\b/);
+      if (classic) {
+        return boost(130, 'Classic positional varicocele (bag of worms, resolves supine)');
+      }
+      return none;
+    }
+    case 'tension_headache': {
+      const band = has(/\b(headband|tight\s+band|both\s+temples|both\s+sides\s+of\s+(?:my\s+)?head|squeezing\s+(?:headband|pressure))\b/);
+      const lightOk = /\blight\s+(?:doesn'?t|does\s+not|did\s+not|didn'?t)\s+bother\b/i.test(input.freeTextDescription || '');
+      if (band && lightOk) {
+        return boost(75, 'Bilateral band-like headache without photophobia');
+      }
+      return none;
+    }
+    default:
+      return none;
+  }
+}
+
 export function analyzeClinicalPresentation(
   input: AnonymizedClinicalInput
 ): {
@@ -8463,8 +9261,15 @@ export function analyzeClinicalPresentation(
       contradictions.push(anatomicalCheck.compatibilityNote);
     }
 
-    // Tier 3 Zebra gating: trigger ONLY when pathognomonic paradox OR ultra-specific Tier 3 hallmark cues are present
-    if (tier === 'tier_3_ultra_rare' && !hasParadoxMatch && !hasSpecificHallmark) {
+    const constellation = evaluateClinicalConstellations(
+      disease.id,
+      positiveCombinedForRegion,
+      input,
+      signals
+    );
+
+    // Tier 3 Zebra gating: trigger ONLY when pathognomonic paradox, constellation, OR ultra-specific Tier 3 hallmark cues are present
+    if (tier === 'tier_3_ultra_rare' && !hasParadoxMatch && !hasSpecificHallmark && constellation.bonus === 0) {
       return {
         disease,
         score: 0,
@@ -9230,15 +10035,21 @@ export function analyzeClinicalPresentation(
       score = Math.max(0, score - 8);
     }
 
-    if (input.severity === 'severe' && ['cluster_headache', 'gout', 'biliary_colic_gallbladder', 'sciatica_radiculopathy', 'testicular_torsion_screen', 'ectopic_pregnancy_screen', 'ovarian_torsion_screen', 'nephrolithiasis_kidney_stone'].includes(disease.id)) {
+    if (
+      score > 0 &&
+      input.severity === 'severe' &&
+      effectiveRegion === input.region &&
+      (disease.primaryLocations.includes(input.subLocationId) || matching.length > 0) &&
+      ['cluster_headache', 'gout', 'biliary_colic_gallbladder', 'sciatica_radiculopathy', 'testicular_torsion_screen', 'ectopic_pregnancy_screen', 'ovarian_torsion_screen', 'nephrolithiasis_kidney_stone'].includes(disease.id)
+    ) {
       score += 8;
     }
 
     // 9. Three-Tier Equilibrium & Paradox Elevation
     if (tier === 'tier_3_ultra_rare') {
-      if (hasParadoxMatch) {
+      if (hasParadoxMatch || constellation.bonus >= 120) {
         score += 130;
-        matching.push('Pathognomonic Tier 3 paradox cue');
+        matching.push(constellation.label || 'Pathognomonic Tier 3 paradox cue');
       } else if (hasSpecificHallmark && matching.length >= 1) {
         score += 95;
         matching.push('Pathognomonic Tier 3 clinical hallmark');
@@ -9246,9 +10057,12 @@ export function analyzeClinicalPresentation(
         score = 0;
       }
     } else if (tier === 'tier_2_rare') {
-      if (hasParadoxMatch) {
+      if (hasParadoxMatch || constellation.bonus >= 110) {
         score += 118;
-        matching.push('High-specificity Tier 2 paradox cue');
+        matching.push(constellation.label || 'High-specificity Tier 2 paradox cue');
+      } else if (constellation.bonus > 0) {
+        score += constellation.bonus;
+        if (constellation.label) matching.push(constellation.label);
       } else if (hasSpecificHallmark && (matching.length >= 2 || signals.crossSystemInvolvement.length >= 2)) {
         score += 68;
         matching.push('Specific Tier 2 clinical pattern');
@@ -9257,6 +10071,18 @@ export function analyzeClinicalPresentation(
       } else {
         score = Math.min(score, 12);
       }
+    } else if (constellation.bonus > 0) {
+      score += constellation.bonus;
+      if (constellation.label) matching.push(constellation.label);
+    }
+
+    // 10. Comprehensive Patient Context Integration (age, sleep, height/weight/BMI,
+    // medications, allergies, medical history, family history, frequency, and body view)
+    if (score > 0) {
+      const ctx = scoreFullPatientContext(disease, input, signals);
+      score = Math.max(0, score + ctx.delta);
+      for (const n of ctx.notes) matching.push(n);
+      for (const c of ctx.contradictions) contradictions.push(c);
     }
 
     // Apply anatomical mismatch penalty last so anatomically incompatible conditions never falsely climb
@@ -9270,12 +10096,60 @@ export function analyzeClinicalPresentation(
       score,
       signatureHits,
       matching: Array.from(new Set(matching)),
-      hasParadoxMatch,
+      hasParadoxMatch: hasParadoxMatch || constellation.isEmergency || constellation.bonus >= 110,
       anatomicalCheck,
       contradictions: Array.from(new Set(contradictions)),
       missingExpected,
     };
   });
+
+  const EMERGENCY_PRIORITY_IDS = new Set([
+    'acute_coronary_syndrome',
+    'acute_ischemic_stroke_tia',
+    'acute_anaphylaxis_angioedema',
+    'acute_pulmonary_embolism',
+    'acute_surgical_abdomen_bleed',
+    'pneumothorax_screen',
+    'heart_failure_screen',
+    'bacterial_meningitis_screen',
+    'subarachnoid_thunderclap',
+    'diabetic_ketoacidosis',
+    'septic_arthritis',
+    'guillain_barre_syndrome',
+    'ovarian_torsion_screen',
+  ]);
+  const hasConfirmedEmergency = scored.some(
+    (s) =>
+      EMERGENCY_PRIORITY_IDS.has(s.disease.id) &&
+      s.hasParadoxMatch &&
+      s.score >= 120 &&
+      !s.anatomicalCheck.isSevereMismatch
+  );
+  if (hasConfirmedEmergency) {
+    const benignMimics = new Set([
+      'benign_pvcs',
+      'ibs',
+      'gerd',
+      'gastritis_dyspepsia',
+      'acute_bronchitis',
+      'tension_headache',
+      'cervical_strain',
+      'lumbar_strain',
+      'gout',
+      'knee_hip_oa',
+      'aquagenic_cold_urticaria',
+      'rotator_cuff_tendinopathy',
+      'influenza_viral',
+      'costochondritis',
+      'dental_pulpitis',
+      'type2_diabetes_hyperglycemia',
+    ]);
+    for (const candidate of scored) {
+      if (benignMimics.has(candidate.disease.id) && !EMERGENCY_PRIORITY_IDS.has(candidate.disease.id)) {
+        candidate.score = Math.round(candidate.score * 0.45);
+      }
+    }
+  }
 
   const hasHighSpecificityRareMatch = scored.some(
     (s) =>
@@ -9300,6 +10174,10 @@ export function analyzeClinicalPresentation(
       'tmj_disorder',
       'iron_deficiency_anemia',
       'viral_mononucleosis_ebv',
+      'lumbar_strain',
+      'cervical_strain',
+      'acute_bronchitis',
+      'bppv',
     ]);
     for (const candidate of scored) {
       if (
@@ -9332,13 +10210,25 @@ export function analyzeClinicalPresentation(
   const primaryItem: ScoredCandidate = scored[0] || defaultCandidate;
   const primaryTier: DiagnosticTier = primaryItem.disease.tier || 'tier_1_common';
 
-  // Prefer anatomically compatible cross-tier differential when available
+  // Prefer anatomically compatible cross-tier differential when it has genuine clinical relevance
+  // OR shares the exact selected anatomical sub-location (prevents unrelated organ hijacks at Rank #2)
   const crossTierItem: ScoredCandidate =
     scored.find(
       (s) =>
         s.disease.id !== primaryItem.disease.id &&
         (s.disease.tier || 'tier_1_common') !== primaryTier &&
         !s.anatomicalCheck.isSevereMismatch &&
+        (s.hasParadoxMatch ||
+          s.score >= Math.max(30, Math.round(primaryItem.score * 0.48)) ||
+          (s.score >= 12 &&
+            effectiveRegion === input.region &&
+            s.disease.primaryLocations.includes(input.subLocationId)))
+    ) ||
+    scored.find(
+      (s) =>
+        s.disease.id !== primaryItem.disease.id &&
+        !s.anatomicalCheck.isSevereMismatch &&
+        (s.disease.tier !== 'tier_3_ultra_rare' || s.score > 0) &&
         s.score > 0
     ) ||
     scored.find(
@@ -9561,9 +10451,23 @@ export function buildEvidenceAnalysisTable(
   const rows: EvidenceAnalysisRow[] = [];
 
   rows.push({
-    clinicalFinding: `Anatomical site: ${input.subLocationLabel}${signals.sideLaterality !== 'unspecified' ? ` (${signals.sideLaterality} side)` : ''}`,
+    clinicalFinding: `Anatomical site: ${input.subLocationLabel} (${input.bodyView} view${signals.sideLaterality !== 'unspecified' ? `, ${signals.sideLaterality} side` : ''})`,
     evidenceStatus: 'Supports',
     diagnosticRelevance: primaryAnatomicalNote,
+  });
+
+  rows.push({
+    clinicalFinding: `Demographics & vitals: Age ${input.ageYears} yrs, sex ${input.biologicalSex || 'unspecified'}, ${input.heightCm} cm / ${input.weightKg} kg${signals.bmi ? ` (BMI ${signals.bmi} kg/m² · ${signals.bmiCategory})` : ''}, sleep ${input.sleepHours} hrs/night (${signals.sleepStatus})`,
+    evidenceStatus:
+      signals.sleepStatus === 'deprived' ||
+      signals.bmiCategory === 'underweight' ||
+      signals.bmiCategory === 'overweight' ||
+      signals.bmiCategory === 'elevated' ||
+      input.ageYears >= 65 ||
+      input.ageYears < 18
+        ? 'Supports'
+        : 'Unknown',
+    diagnosticRelevance: `Integrated into age, metabolic/BMI, and sleep-related risk stratification for ${primary.name}.`,
   });
 
   if (structured.confirmedSymptoms.length > 0) {
@@ -9574,8 +10478,23 @@ export function buildEvidenceAnalysisTable(
     });
   }
 
-  if (signals.extractedTriggers.length > 0 || signals.urinaryTiming !== 'unspecified' || signals.radiationPattern) {
+  const backgroundParts = [
+    input.medications?.trim() ? `Meds: ${input.medications.trim()}` : '',
+    input.conditionsAndAllergies.trim() ? `Conditions/allergies: ${input.conditionsAndAllergies.trim()}` : '',
+    input.medicalHistory.trim() ? `History: ${input.medicalHistory.trim()}` : '',
+    input.familyHistory?.trim() ? `Family: ${input.familyHistory.trim()}` : '',
+  ].filter(Boolean);
+  if (backgroundParts.length > 0) {
+    rows.push({
+      clinicalFinding: `Background & risk factors: ${backgroundParts.join(' | ').slice(0, 200)}`,
+      evidenceStatus: 'Supports',
+      diagnosticRelevance: `Screened for medication side effects, atopic/allergy links, prior diagnoses, and hereditary risk.`,
+    });
+  }
+
+  if (signals.extractedTriggers.length > 0 || signals.urinaryTiming !== 'unspecified' || signals.radiationPattern || input.symptomFrequency?.trim()) {
     const details = [
+      input.symptomFrequency?.trim() ? `Frequency: ${input.symptomFrequency.trim()}` : '',
       ...signals.extractedTriggers.slice(0, 2),
       signals.urinaryTiming !== 'unspecified' ? signals.urinaryTiming.replace('_', ' ') : '',
       signals.radiationPattern || '',
@@ -9583,7 +10502,7 @@ export function buildEvidenceAnalysisTable(
       .filter(Boolean)
       .join('; ');
     rows.push({
-      clinicalFinding: `Timing & modifiers: ${details}`,
+      clinicalFinding: `Timeline, frequency & modifiers: ${details}`,
       evidenceStatus: 'Supports',
       diagnosticRelevance: `Refines distinction between ${primary.name} and overlapping mimics.`,
     });
@@ -9597,7 +10516,7 @@ export function buildEvidenceAnalysisTable(
     });
   }
 
-  for (const unknown of (structured.unknownOrUnreportedSymptoms || []).slice(0, 2)) {
+  for (const unknown of (structured.unknownOrUnreportedSymptoms || []).slice(0, 1)) {
     rows.push({
       clinicalFinding: unknown,
       evidenceStatus: 'Unknown',
@@ -9611,7 +10530,7 @@ export function buildEvidenceAnalysisTable(
     diagnosticRelevance: 'Not yet performed; clinical confirmation is required before finalizing diagnosis.',
   });
 
-  return rows.slice(0, 7);
+  return rows.slice(0, 9);
 }
 
 /**

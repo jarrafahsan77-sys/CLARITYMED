@@ -3,6 +3,7 @@ import type {
   EmergencyScreeningResult,
   PatientAssessmentInput,
 } from '../types/health.ts';
+import { normalizeMultilingualText } from './multilingualNormalizer.ts';
 
 interface TextRedFlagRule {
   pattern: RegExp;
@@ -102,7 +103,14 @@ export function evaluateEmergencySigns(
   }
 
   const description = input.freeTextDescription || '';
-  const combinedForCompoundRules = [description, ...input.selectedSymptoms].join(' ');
+  const normalizedDesc = normalizeMultilingualText(description).normalizedEnglish;
+  const combinedForCompoundRules = [
+    description,
+    normalizedDesc !== description ? normalizedDesc : '',
+    ...input.selectedSymptoms,
+  ]
+    .filter(Boolean)
+    .join(' ');
   for (const rule of TEXT_RED_FLAG_RULES) {
     if (rule.pattern.test(combinedForCompoundRules)) {
       if (!triggeredSigns.includes(rule.label)) {

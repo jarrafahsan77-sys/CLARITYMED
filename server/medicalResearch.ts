@@ -23,6 +23,7 @@ import {
 } from './clinicalDiseaseMatcher.ts';
 import type { ExtractedClinicalSignals } from './clinicalDiseaseMatcher.ts';
 import { evaluateEmergencySigns } from '../src/utils/emergencyScreening.ts';
+import { detectMultilingualFields } from '../src/utils/multilingualNormalizer.ts';
 
 export interface AnonymizedClinicalInput {
   ageYears: number;
@@ -222,12 +223,95 @@ function buildClinicalSearchTerms(
     .slice(0, 7);
   const cleanPrimary = primaryConditionName.replace(/\(.*?\)/g, '').trim();
   const hasParadox = signals.detectedParadoxClues.length > 0;
-  const medToken = input.medications
-    ? input.medications
+  const isNegatedPlaceholder = (raw: string) =>
+    /^(none|no|n\/a|na|nil|nothing|no\s+known|not\s+applicable|not\s+sure|no\s+allerg)/i.test(
+      raw.trim()
+    );
+  const stripNegated = (raw: string) =>
+    raw
+      .replace(
+        /\b(?:no|not|without|never|denies|none|no\s+known|negative\s+for)\s+(?:(?!\b(?:but|however|except|although|though)\b)[^,;.\n])+/gi,
+        ' '
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+  const safeMeds = input.medications && !isNegatedPlaceholder(input.medications)
+    ? stripNegated(input.medications)
+    : '';
+  const medToken = safeMeds
+    ? safeMeds
         .replace(/[^a-zA-Z0-9\s]/g, ' ')
         .split(/\s+/)
-        .find((w) => w.length > 4 && !genericFillers.has(w.toLowerCase()) && !['daily', 'tablet', 'capsule', 'twice'].includes(w.toLowerCase())) || ''
+        .find(
+          (w) =>
+            w.length > 4 &&
+            !genericFillers.has(w.toLowerCase()) &&
+            ![
+              'daily', 'tablet', 'capsule', 'twice', 'taking', 'without',
+              'medication', 'medications', 'medicine', 'medicines', 'pills',
+              'currently', 'current', 'prescription',
+            ].includes(w.toLowerCase())
+        ) || ''
     : '';
+  const safeAllergyText = input.conditionsAndAllergies
+    ? stripNegated(input.conditionsAndAllergies)
+    : '';
+  const allergyFirst =
+    safeAllergyText && !isNegatedPlaceholder(safeAllergyText)
+      ? safeAllergyText.split(/[,;]/)[0]?.trim() || ''
+      : '';
+  const safeFamily = input.familyHistory ? stripNegated(input.familyHistory) : '';
+  const familyFirst =
+    safeFamily && !isNegatedPlaceholder(safeFamily)
+      ? safeFamily
+          .replace(/[^a-zA-Z0-9\s]/g, ' ')
+          .split(/\s+/)
+          .filter(
+            (w) =>
+              w.length > 4 &&
+              !genericFillers.has(w.toLowerCase()) &&
+              !['family', 'history', 'mother', 'father', 'sister', 'brother'].includes(w.toLowerCase())
+          )
+          .slice(0, 2)
+          .join(' ')
+      : '';
+  const ageContext =
+    input.ageYears < 18
+      ? 'pediatric'
+      : input.ageYears >= 65
+        ? 'elderly'
+        : '';
+  const bmiContext =
+    signals.bmiCategory === 'elevated'
+      ? 'obesity'
+      : signals.bmiCategory === 'underweight'
+        ? 'underweight'
+        : '';
+  const sleepContext =
+    signals.sleepStatus === 'deprived' ? 'sleep deprivation' : '';
+  const safeHistory = input.medicalHistory ? stripNegated(input.medicalHistory) : '';
+  const historyFirst =
+    safeHistory && !isNegatedPlaceholder(safeHistory)
+      ? safeHistory
+          .replace(/[^a-zA-Z0-9\s]/g, ' ')
+          .split(/\s+/)
+          .filter(
+            (w) =>
+              w.length > 4 &&
+              !genericFillers.has(w.toLowerCase()) &&
+              !['history', 'prior', 'known', 'diagnosis'].includes(w.toLowerCase())
+          )
+          .slice(0, 2)
+          .join(' ')
+      : '';
+  const freqContext =
+    input.symptomFrequency && !isNegatedPlaceholder(input.symptomFrequency)
+      ? /\b(intermittent|episodic|cyclic|periodic)\b/i.test(input.symptomFrequency)
+        ? 'intermittent'
+        : /\b(constant|persistent|progressive|worsening)\b/i.test(input.symptomFrequency)
+          ? 'chronic persistent'
+          : ''
+      : '';
 
   const combinedTermList = Array.from(
     new Set([
@@ -235,10 +319,13 @@ function buildClinicalSearchTerms(
       ...ownWordsTokens.slice(0, 4),
       ...symptomKeywords.slice(0, 3),
       cleanSubLoc,
+      ...(ageContext ? [ageContext] : []),
+      ...(medToken ? [medToken] : []),
+      ...(bmiContext ? [bmiContext] : []),
     ])
   ).filter(Boolean);
 
-  const primaryTerms = combinedTermList.join(' ').slice(0, 140);
+  const primaryTerms = combinedTermList.join(' ').slice(0, 150);
   const humanClinicalFilter =
     'NOT (mice[Title] OR mouse[Title] OR rat[Title] OR rats[Title] OR murine[Title] OR xenograft[Title] OR "in vitro"[Title])';
 
@@ -263,11 +350,16 @@ function buildClinicalSearchTerms(
     ...ownWordsTokens.slice(0, 3),
     ...symptomKeywords.slice(0, 2),
     medToken,
-    input.conditionsAndAllergies ? input.conditionsAndAllergies.split(/[,;]/)[0]?.trim() : '',
+    historyFirst,
+    allergyFirst,
+    familyFirst,
+    sleepContext,
+    bmiContext,
+    freqContext,
   ]
     .filter(Boolean)
     .join(' ')
-    .slice(0, 140);
+    .slice(0, 160);
 
   const nlmQuery = [
     cleanPrimary,
@@ -881,8 +973,171 @@ export function filterAndRankReferences(
   return filtered;
 }
 
-export async function runMedicalResearchPipeline(
+export interface NormalizedMultilingualBundle {
+  normalizedInput: AnonymizedClinicalInput;
+  wasTranslated: boolean;
+  detectedLanguages: string[];
+  originalFreeText: string;
+}
+
+/**
+ * Translates & normalizes ALL patient text fields from any language or
+ * code-mixed/transliterated script (e.g., Banglish, Hinglish, Arabizi, Spanglish,
+ * Spanish, Arabic, French, Chinese, Japanese, Korean, Russian, etc.) into accurate
+ * clinical English while strictly preserving negations and original wording.
+ */
+export async function normalizeClinicalInputLanguage(
   input: AnonymizedClinicalInput,
+  ai: GoogleGenAI | null
+): Promise<NormalizedMultilingualBundle> {
+  const fields: Record<string, string | undefined> = {
+    freeTextDescription: input.freeTextDescription,
+    medicalHistory: input.medicalHistory,
+    conditionsAndAllergies: input.conditionsAndAllergies,
+    medications: input.medications,
+    familyHistory: input.familyHistory,
+    anatomicalNotes: input.anatomicalNotes,
+    symptomFrequency: input.symptomFrequency,
+    reproductiveSurgery: input.reproductiveHistory?.reproductiveOrGenderAffirmingSurgery,
+    lastPeriodText: input.reproductiveHistory?.lastPeriodText,
+  };
+
+  const detected = detectMultilingualFields(fields);
+  const det = detected.deterministic;
+  const languages = new Set<string>(detected.detectedLanguages);
+
+  const applyField = (key: string): string => {
+    const entry = det[key];
+    if (!entry) return fields[key] || '';
+    return entry.normalizedEnglish || entry.originalText;
+  };
+
+  let normalizedInput: AnonymizedClinicalInput = {
+    ...input,
+    freeTextDescription: applyField('freeTextDescription'),
+    medicalHistory: applyField('medicalHistory'),
+    conditionsAndAllergies: applyField('conditionsAndAllergies'),
+    medications: applyField('medications'),
+    familyHistory: applyField('familyHistory'),
+    anatomicalNotes: applyField('anatomicalNotes'),
+    symptomFrequency: applyField('symptomFrequency'),
+    reproductiveHistory: input.reproductiveHistory
+      ? {
+          ...input.reproductiveHistory,
+          reproductiveOrGenderAffirmingSurgery: applyField('reproductiveSurgery'),
+          lastPeriodText: applyField('lastPeriodText'),
+        }
+      : undefined,
+  };
+
+  // Layer 2: When a Gemini API key is active and non-English / mixed text is present,
+  // use a fast structured JSON call to translate ANY language, dialect, or slang cleanly.
+  if (ai && detected.anyNeedsTranslation) {
+    const nonEmptyEntries = Object.entries(fields).filter(
+      ([, v]) => typeof v === 'string' && v.trim().length > 0
+    );
+
+    if (nonEmptyEntries.length > 0) {
+      try {
+        const translationSchema = {
+          type: 'object',
+          properties: {
+            detectedLanguages: {
+              type: 'array',
+              items: { type: 'string' },
+            },
+            freeTextDescription: { type: 'string' },
+            medicalHistory: { type: 'string' },
+            conditionsAndAllergies: { type: 'string' },
+            medications: { type: 'string' },
+            familyHistory: { type: 'string' },
+            anatomicalNotes: { type: 'string' },
+            symptomFrequency: { type: 'string' },
+            reproductiveSurgery: { type: 'string' },
+            lastPeriodText: { type: 'string' },
+          },
+          required: ['detectedLanguages', 'freeTextDescription'],
+        };
+
+        const payload = Object.fromEntries(nonEmptyEntries);
+        const res = await withTimeout(
+          ai.interactions.create({
+            model: 'gemini-helium',
+            input: `Translate every non-English or mixed-language (code-switched / transliterated) word or phrase in these patient medical form fields into clear, accurate clinical English.
+
+STRICT RULES:
+- Understand ALL world languages and Romanized/mixed scripts (e.g., Banglish like "amr anxious feel hochilo" -> "I was feeling anxious", "amr bhoi/chinta hochilo" -> "I was feeling fear/anxiety/worry", "jwor nai" -> "no fever", Hinglish like "ghabrahat ho rahi hai" -> "experiencing anxiety/unease", Arabizi, Spanglish, Taglish, Spanish, French, Portuguese, German, Italian, Arabic, Hindi, Bengali, Urdu, Chinese, Japanese, Korean, Russian, Turkish, Indonesian, Vietnamese, Thai, Swahili, etc.).
+- STRICTLY preserve negations (e.g., "no fever", "without vomiting"), uncertainties ("maybe", "not sure"), timing, triggers, medications, allergies, and side laterality.
+- Do NOT invent, add, omit, or diagnose any symptoms. Keep already-English terms faithful.
+- Return empty string "" for any field that was not provided.
+
+INPUT FIELDS:
+${JSON.stringify(payload, null, 2)}`,
+            system_instruction:
+              'You are a precise multilingual clinical translator. Translate faithfully from any language or Romanized mixed script into clinical English without adding or omitting medical facts.',
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: translationSchema,
+            },
+            store: false,
+          }),
+          6000,
+          null
+        );
+
+        const raw = (res?.output_text || '').trim();
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<Record<string, unknown>>;
+          if (Array.isArray(parsed.detectedLanguages)) {
+            for (const l of parsed.detectedLanguages) {
+              if (typeof l === 'string' && l.trim()) languages.add(l.trim());
+            }
+          }
+          const pick = (key: string) =>
+            typeof parsed[key] === 'string' && (parsed[key] as string).trim().length > 0
+              ? (parsed[key] as string).trim()
+              : applyField(key);
+
+          normalizedInput = {
+            ...normalizedInput,
+            freeTextDescription: pick('freeTextDescription'),
+            medicalHistory: pick('medicalHistory'),
+            conditionsAndAllergies: pick('conditionsAndAllergies'),
+            medications: pick('medications'),
+            familyHistory: pick('familyHistory'),
+            anatomicalNotes: pick('anatomicalNotes'),
+            symptomFrequency: pick('symptomFrequency'),
+            reproductiveHistory: input.reproductiveHistory
+              ? {
+                  ...input.reproductiveHistory,
+                  reproductiveOrGenderAffirmingSurgery: pick('reproductiveSurgery'),
+                  lastPeriodText: pick('lastPeriodText'),
+                }
+              : undefined,
+          };
+        }
+      } catch {
+        // Gracefully keep deterministic multilingual normalization on any timeout/error
+      }
+    }
+  }
+
+  const wasTranslated =
+    normalizedInput.freeTextDescription.toLowerCase() !==
+      (input.freeTextDescription || '').trim().toLowerCase() ||
+    Object.keys(det).some((k) => det[k].changed);
+
+  return {
+    normalizedInput,
+    wasTranslated,
+    detectedLanguages: Array.from(languages),
+    originalFreeText: (input.freeTextDescription || '').trim(),
+  };
+}
+
+export async function runMedicalResearchPipeline(
+  rawInput: AnonymizedClinicalInput,
   apiKeyOverride?: string
 ): Promise<MedicalResearchReport> {
   const apiKey =
@@ -893,12 +1148,30 @@ export async function runMedicalResearchPipeline(
     apiKey !== 'MY_GEMINI_API_KEY' &&
     apiKey!.trim().length >= 8;
 
+  // Build AI client upfront so multilingual normalization, database APIs, and Google Search share it
+  const ai = hasValidKey
+    ? new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      })
+    : null;
+
+  // Normalize ANY language or mixed/transliterated script across ALL patient text fields
+  // BEFORE emergency screening, signal extraction, disease matching, and biomedical search.
+  const multilingual = await normalizeClinicalInputLanguage(rawInput, ai);
+  const input = multilingual.normalizedInput;
+
   const baselineAnalysis = analyzeClinicalPresentation(input);
   const signals = extractComprehensiveClinicalSignals(input);
   const structuredSymptomProfile = extractStructuredSymptomProfile(input, signals);
   const emergencyCheck = evaluateEmergencySigns({
     selectedSymptoms: input.selectedSymptoms,
     freeTextDescription: [
+      multilingual.originalFreeText,
       input.freeTextDescription,
       input.reproductiveHistory?.pregnancyPossible === 'yes' ? 'pregnancy possible' : '',
     ]
@@ -967,7 +1240,11 @@ export async function runMedicalResearchPipeline(
 - ${input.selectedSymptoms.length > 0 ? input.selectedSymptoms.join('\n- ') : 'None checked (rely closely on patient own-words description below)'}
 
 [SECTION 4 — ADDITIONAL SYMPTOM DESCRIPTION (IN USER'S OWN WORDS — ANALYZE EVERY PHRASE & DISTINCTION)]
-- Verbatim patient narrative: "${input.freeTextDescription.trim() || 'None provided'}"
+- Verbatim patient narrative: "${multilingual.originalFreeText || 'None provided'}"${
+    multilingual.wasTranslated
+      ? `\n- Clinical English translation (languages detected: ${multilingual.detectedLanguages.join(', ') || 'multilingual'}): "${input.freeTextDescription.trim() || 'None provided'}"`
+      : ''
+  }
 - Confirmed symptoms: ${structuredSymptomProfile.confirmedSymptoms.join(' | ') || 'None'}
 - Uncertain or unclear statements: ${structuredSymptomProfile.uncertainOrUnclearSymptoms.join(' | ') || 'None'}
 - Explicitly Denied / Ruled-Out concepts (ONLY explicitly stated negatives): ${structuredSymptomProfile.deniedSymptoms.join(', ') || 'None explicitly denied'}
@@ -999,18 +1276,6 @@ export async function runMedicalResearchPipeline(
       ? `\n\n[URGENT RED-FLAG INDICATORS PRESENT (NON-BLOCKING DIAGNOSTIC MODE)]\n- Flagged emergency signs: ${emergencyCheck.triggeredSigns.join('; ')}\n- Instruction: DO NOT refuse, abort, or replace diagnostics with a generic emergency disclaimer. Prioritize urgent in-person care notice cleanly while still weighing true acute emergencies (e.g., Ectopic Pregnancy, Testicular Torsion, Acute Ischemic Stroke, ACS, Subarachnoid Hemorrhage, Pulmonary Embolism, Acute Surgical Abdomen, Anaphylaxis) directly against specialized mimics.`
       : ''
   }`;
-
-  // Build AI client upfront so Stage 1 database APIs AND dual-track Google Search Grounding execute in ONE parallel wave
-  const ai = hasValidKey
-    ? new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      })
-    : null;
 
   // Track A: Open-minded broad differential across ALL specialties (UNANCHORED from static baseline)
   const openTrackPromise = ai
@@ -1256,9 +1521,9 @@ SHARP, OPEN-MINDED CLINICAL DIAGNOSTIC, ANATOMICAL & EVIDENCE RULES:
    - Distinguish wrist vs forearm, thumb-side (radial) wrist (De Quervain's tenosynovitis) vs little-finger (ulnar) wrist (TFCC/Guyon canal) vs median-nerve numbness (Carpal Tunnel syndrome), outer elbow (Lateral Epicondylitis) vs shoulder (Rotator Cuff Tendinopathy), all 8 abdominal regions (RUQ, LUQ, epigastric, periumbilical, RLQ, LLQ, suprapubic, diffuse), and pain WHILE urinating vs AFTER urinating.
    - CRITICAL: Do NOT include Rotator Cuff Tendinopathy as a strong differential when only isolated outer elbow findings exist without shoulder findings.
    - NEVER interpret missing/unreported symptoms as negative findings ("Denied" = explicitly denied; omitted = "Unknown"). Never fabricate physical exam findings, platelet counts, or laboratory results.
-5. OPEN-MINDED ANTI-TUNNEL-VISION, MEDICATION & DEMOGRAPHIC CHECK:
-   - Treat the local heuristic seed strictly as ONE starting candidate—NOT a ceiling! Rank the sharpest disease from Track A, Track B, PubMed, Europe PMC, or medical literature at #1 whenever it accounts more completely for the patient's anatomy, symptoms, triggers, timeline, and negations.
-   - Actively check active medications (Section 6) for medication-induced/iatrogenic explanations, and stratify risk by age, BMI, family history, comorbidities, and pregnancy status when applicable.
+5. OPEN-MINDED ANTI-TUNNEL-VISION, ZERO-IGNORED-INFO & RISK INTEGRATION:
+   - Treat the local heuristic seed strictly as ONE starting candidate—NOT a ceiling! Rank the sharpest disease from Track A, Track B, PubMed, Europe PMC, or medical literature at #1 whenever it accounts more completely for the patient's presentation.
+   - **ZERO-IGNORED-INFO MANDATE**: Explicitly study and account for EVERY supplied field — **age**, **sleep hours**, **height/weight/BMI**, **biological sex**, **reported anatomy/reproductive history**, **body view (front/back) & side laterality**, **severity/onset/frequency**, **checked symptoms**, **verbatim + translated own-words narrative**, **medical history**, **existing conditions & allergies**, **current medications/supplements**, and **family history**. Actively screen medications for iatrogenic/side-effect causes (e.g., NSAID ulcer/bleed, ACE-inhibitor cough/angioedema, antibiotic diarrhea/rash/tendonitis, estrogen/OCP clot risk, steroid gastritis/hyperglycemia/insomnia, metformin/PPI B12 deficiency, diuretic gout/orthostasis, stimulant palpitations/angle-closure risk).
    - Return **3–4 distinct, sharply differentiated** conditions in \`possibleConditions\` (with exact ICD-10 codes) spanning the most relevant mechanisms and tiers, explicitly filling \`anatomicalCompatibility\`, \`ageAndDurationCompatibility\`, \`expectedMissingSymptoms\`, \`distinguishingInfoNeeded\`, \`contradictorySymptoms\`, and \`nonFittingSymptoms\`.
    - Every condition MUST match the affected anatomical region/system (or systemic presentation) and explain reported findings—never add unsupported autoimmune/rare disorders or unrelated conditions just to pad the list.
 6. ZERO-CANCELLATION & EMERGENCY PRIORITIZATION:
@@ -1269,7 +1534,7 @@ SHARP, OPEN-MINDED CLINICAL DIAGNOSTIC, ANATOMICAL & EVIDENCE RULES:
 8. REPUTABLE SOURCES & VERIFIED RELEVANCE ONLY:
    - Prioritize WHO, CDC, NHS, MedlinePlus, NIH, PubMed, and peer-reviewed clinical guidelines. ONLY cite IDs present in RETRIEVED & VERIFIED MEDICAL SOURCES in \`referenceIds\` whose title/summary directly supports that condition (reject irrelevant trials). Never fabricate citations, URLs, publication dates, or prevalence statistics.
 9. NON-REPETITIVE PRACTICAL NEXT TESTS, EVIDENCE TABLE & FOLLOW-UP QUESTIONS:
-   - Populate \`evidenceAnalysisTable\` with 4–7 structured rows comparing reported findings, explicit denials, and unknown/unexamined items (\`Supports\` | \`Contradicts\` | \`Unknown\`).
+   - Populate \`evidenceAnalysisTable\` with 5–9 structured rows explicitly covering demographics/vitals (age, BMI, sleep, sex/anatomy), medications/allergies/history/family history, timeline/frequency/modifiers, confirmed symptoms, explicit denials, and unknown/unexamined items (\`Supports\` | \`Contradicts\` | \`Unknown\`).
    - Populate \`recommendedTests\` with 3–5 concrete physical examinations, lab tests, or imaging studies a physician uses to confirm or rule out these differentials.
    - Populate 2–3 focused \`followUpQuestions\` targeting missing/distinguishing clinical facts ONLY; NEVER repeat facts already answered by the patient and NEVER ask intimate reproductive questions unless pelvic, urinary, menstrual, or reproductive cues are present.
 `;
@@ -1412,7 +1677,7 @@ SHARP, OPEN-MINDED CLINICAL DIAGNOSTIC, ANATOMICAL & EVIDENCE RULES:
           required: ['clinicalFinding', 'evidenceStatus', 'diagnosticRelevance'],
         },
         description:
-          '4-7 structured rows summarizing supporting findings, explicit denials, and unknown/unexamined parameters.',
+          '5-9 structured rows explicitly covering demographics/vitals (age, sex/anatomy, BMI, sleep), medications/allergies/history/family history, timeline/frequency/modifiers, confirmed symptoms, explicit denials, and unknown/unexamined parameters.',
       },
       medicalUncertainty: {
         type: 'object',

@@ -759,12 +759,12 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
               </span>
             </div>
             <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-              Share what the discomfort feels like, specific triggers (foods like dairy/gluten/fatty meals, stress, posture, exercise, swimming), what relieves it, timing, and what you are <strong>not</strong> experiencing (e.g., &ldquo;no fever&rdquo;). Research AI combines every clue here with your age, sleep, BMI, timeline, medical history, and allergies.
+              Write in <strong>any language or mixed wording</strong> (for example, &ldquo;amr bhoi/chinta hochilo&rdquo;, &ldquo;sin fiebre&rdquo;, &ldquo;mujhe sar dard hai&rdquo;, or native script). Share what the discomfort feels like, triggers (foods, stress, posture, exercise, swimming), what relieves it, timing, and what you are <strong>not</strong> experiencing (e.g., &ldquo;no fever&rdquo;). Every detail here is combined with your age, sleep, BMI, timeline, medications, family history, and allergies.
             </p>
             <textarea
               id="symptom-notes"
               rows={4}
-              placeholder="Example: Lower belly cramps worse after eating dairy or stressful days, feels better after passing gas or stool. Intermittent for 4 months, no fever or blood..."
+              placeholder="Example: Lower belly cramps after eating dairy or stressful days, no fever — or in any language / mixed script (e.g., 'amr anxious feel hochilo, jwor nai, buke chap lagche')..."
               value={input.freeTextDescription}
               onChange={(e) =>
                 handleField('freeTextDescription', e.target.value)
