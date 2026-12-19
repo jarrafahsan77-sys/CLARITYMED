@@ -26,6 +26,7 @@ import {
   SymptomSeverity,
 } from '../types/health';
 import { evaluateEmergencySigns } from '../utils/emergencyScreening';
+import { searchSymptomsFuzzy } from '../utils/fuzzySymptomSearch';
 
 const BIOLOGICAL_SEX_OPTIONS: Array<{ value: BiologicalSex; label: string }> = [
   { value: 'male', label: 'Male' },
@@ -100,53 +101,17 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
     ]
   );
 
-  const filteredSymptoms = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const isAbdominalSubLocation = [
-      'abdomen',
-      'belly_stomach',
-      'lower_belly',
-      'pelvic_bladder',
-      'sides_flanks',
-      'female_reproductive_pelvic',
-      'male_reproductive_groin',
-    ].includes(input.subLocationId);
+  const searchResult = useMemo(
+    () =>
+      searchSymptomsFuzzy(SYMPTOM_CATALOG, searchQuery, {
+        region: input.region,
+        showAllRegions,
+        subLocationId: input.subLocationId,
+      }),
+    [searchQuery, showAllRegions, input.region, input.subLocationId]
+  );
 
-    const matched = SYMPTOM_CATALOG.filter((sym) => {
-      const matchesRegion =
-        showAllRegions ||
-        q.length > 0 ||
-        sym.regions.includes(input.region) ||
-        sym.regions.includes('general');
-
-      if (!matchesRegion) return false;
-      if (!q) return true;
-
-      return (
-        sym.label.toLowerCase().includes(q) ||
-        sym.category.toLowerCase().includes(q) ||
-        (sym.aliases || []).some((alias) => alias.toLowerCase().includes(q))
-      );
-    });
-
-    if (input.region === 'whole_body' && !q) {
-      return [...matched].sort((a, b) => {
-        const isBloodOrInternal = (s: (typeof matched)[number]) =>
-          s.regions.includes('whole_body') && !s.regions.includes('general') ? 0 : 1;
-        return isBloodOrInternal(a) - isBloodOrInternal(b);
-      });
-    }
-
-    if (isAbdominalSubLocation && !q) {
-      return [...matched].sort((a, b) => {
-        const aAb = a.category.toLowerCase().includes('abdomen') || a.category.toLowerCase().includes('urinary') || a.id === 'nausea_mild' || a.id === 'severe_rigid_abdomen_redflag' ? 0 : 1;
-        const bAb = b.category.toLowerCase().includes('abdomen') || b.category.toLowerCase().includes('urinary') || b.id === 'nausea_mild' || b.id === 'severe_rigid_abdomen_redflag' ? 0 : 1;
-        return aAb - bAb;
-      });
-    }
-
-    return matched;
-  }, [searchQuery, showAllRegions, input.region, input.subLocationId]);
+  const filteredSymptoms = searchResult.matches;
 
   const toggleSymptom = (label: string) => {
     const exists = input.selectedSymptoms.includes(label);
@@ -233,22 +198,13 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
       >
         {/* Section 1: Selected Location Summary & Vitals/Metrics */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6">
-          <div className="flex flex-wrap items-baseline justify-between gap-2 pb-4 mb-5 border-b border-slate-100 dark:border-slate-800">
-            <div>
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                Patient Measurements &amp; Selected Location
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Location: {regionMeta.label} — {input.subLocationLabel} ({input.bodyView} view)
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onBackToBody}
-              className="text-xs font-medium text-sky-700 dark:text-sky-400 hover:underline"
-            >
-              Edit location
-            </button>
+          <div className="pb-4 mb-5 border-b border-slate-100 dark:border-slate-800">
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              Patient Measurements &amp; Selected Location
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Location: {regionMeta.label} — {input.subLocationLabel} ({input.bodyView} view)
+            </p>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -634,7 +590,7 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
                     Symptom Catalog Checklist
                   </span>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
-                    Check all symptoms that match your condition. Click Done below when finished.
+                    Check all symptoms that match your condition, then tap Done.
                   </span>
                 </div>
                 <button
@@ -643,7 +599,7 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
                   className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors shrink-0"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  <span>Done Selecting (Hide List)</span>
+                  <span>Done</span>
                 </button>
               </div>
 
@@ -654,9 +610,17 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
                   <input
                     type="search"
                     aria-label="Search symptoms"
-                    placeholder="Search symptoms (e.g., abdomen, bloating, cramping, nausea, headache, cough)..."
+                    placeholder="Type a symptom — typos and everyday words are okay (e.g., hedache, tummy, nausia)..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (searchResult.suggestions.length > 0 && searchResult.suggestionKind !== 'recommended') {
+                          setSearchQuery(searchResult.suggestions[0]);
+                        }
+                      }
+                    }}
                     className="w-full min-h-[44px] pl-10 pr-9 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-100 dark:focus:ring-sky-900/40"
                   />
                   {searchQuery && (
@@ -682,6 +646,44 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
                 </button>
               </div>
 
+              {/* Live Search Recommendations / Typo Corrections */}
+              {searchResult.suggestions.length > 0 && (
+                <div
+                  aria-live="polite"
+                  className="flex flex-wrap items-center gap-1.5 text-xs"
+                >
+                  <span className="text-slate-500 dark:text-slate-400 font-medium mr-0.5">
+                    {searchResult.suggestionKind === 'did_you_mean'
+                      ? 'Did you mean:'
+                      : searchResult.suggestionKind === 'autocomplete'
+                        ? 'Suggestions:'
+                        : 'Try:'}
+                  </span>
+                  {searchResult.suggestions.map((term) => (
+                    <button
+                      key={term}
+                      type="button"
+                      onClick={() => setSearchQuery(term)}
+                      className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors min-h-[30px] ${
+                        searchResult.suggestionKind === 'did_you_mean'
+                          ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-sky-400 hover:text-sky-700 dark:hover:text-sky-300'
+                      }`}
+                    >
+                      {term}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {searchResult.didFuzzyFallback && (
+                <p className="text-xs text-teal-800 dark:text-teal-300 bg-teal-50/70 dark:bg-teal-950/35 border border-teal-200 dark:border-teal-800/70 rounded-lg px-3 py-2">
+                  Showing closest matching symptoms for{' '}
+                  <strong>&ldquo;{searchQuery.trim()}&rdquo;</strong> — tap any
+                  suggestion above to refine.
+                </p>
+              )}
+
               {/* Scrollable Symptom Checklist */}
               <div
                 role="group"
@@ -689,11 +691,15 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
                 className="max-h-96 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
               >
                 {filteredSymptoms.length === 0 ? (
-                  <div className="p-4 text-xs text-slate-500 dark:text-slate-400 text-center">
-                    No matching symptoms in catalog. Describe your symptom in the notes box below.
+                  <div className="p-4 text-xs text-slate-500 dark:text-slate-400 text-center space-y-2">
+                    <p>
+                      No close matches for &ldquo;{searchQuery.trim()}&rdquo;.
+                      Try a simpler word, pick a suggestion above, or describe
+                      your symptom in the notes box below.
+                    </p>
                   </div>
                 ) : (
-                  filteredSymptoms.map((sym) => {
+                  filteredSymptoms.map(({ symptom: sym, matchType, matchedTerm }) => {
                     const isSelected = input.selectedSymptoms.includes(sym.label);
                     return (
                       <button
@@ -714,6 +720,11 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
                           <span className="text-xs text-slate-500 dark:text-slate-400 block mt-0.5">
                             {sym.category}
                             {sym.isRedFlag ? ' · Immediate screening check' : ''}
+                            {searchQuery.trim() && matchedTerm && matchType !== 'exact'
+                              ? matchType === 'alias'
+                                ? ` · Matches "${matchedTerm}"`
+                                : ` · Close match: "${matchedTerm}"`
+                              : ''}
                           </span>
                         </div>
                         <span
@@ -730,17 +741,6 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
                     );
                   })
                 )}
-              </div>
-
-              <div className="flex justify-end pt-1">
-                <button
-                  type="button"
-                  onClick={() => setIsCatalogOpen(false)}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Done with Symptom List (Collapse)</span>
-                </button>
               </div>
             </div>
           )}
@@ -948,7 +948,7 @@ export const PatientFormScreen: React.FC<PatientFormScreenProps> = ({
               <strong className="text-slate-900 dark:text-white">
                 Auto-save my Personal Health Report to my account history:
               </strong>{' '}
-              Recommended so your assessment and results stay saved if you leave or reload this page (you can delete any report anytime). Without this checked, your report stays in active session memory unless you click &ldquo;Close &amp; Save to History&rdquo;. Your name and email are never sent to external research searches.
+              Recommended so your assessment and results stay saved if you leave or reload this page (you can delete any report anytime). Without this checked, your report stays in active session memory unless you click &ldquo;Save &amp; View History&rdquo;. Your name and email are never sent to external research searches.
             </label>
           </div>
         </section>

@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Activity,
   Clock,
   FileText,
   LogOut,
@@ -63,6 +62,14 @@ export const TopNav: React.FC<TopNavProps> = ({
   const isCloudAccount =
     session.mode === 'firebase_google' || session.mode === 'supabase_google';
 
+  const isCheckActive =
+    currentScreen === 'body' ||
+    currentScreen === 'patient' ||
+    currentScreen === 'loading';
+  const isReportActive =
+    currentScreen === 'results' || currentScreen === 'report';
+  const showNewCheck = currentScreen !== 'body' || hasResults;
+
   return (
     <>
       <header className="no-print sticky top-0 z-30 h-13 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 transition-colors">
@@ -95,49 +102,24 @@ export const TopNav: React.FC<TopNavProps> = ({
           {/* Zone 2: Concise single-line navigation links (Desktop) */}
           <nav
             aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-5 text-sm font-medium text-slate-600 dark:text-slate-400"
+            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-400"
           >
             <button
               type="button"
               onClick={() => onNavigate('body')}
               className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                currentScreen === 'body'
+                isCheckActive
                   ? 'border-sky-600 dark:border-sky-400 text-slate-900 dark:text-white'
                   : 'border-transparent hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              Body Area
+              Check
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('patient')}
+              onClick={() => onNavigate(hasResults ? 'results' : 'report')}
               className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                currentScreen === 'patient'
-                  ? 'border-sky-600 dark:border-sky-400 text-slate-900 dark:text-white'
-                  : 'border-transparent hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Symptoms
-            </button>
-            <button
-              type="button"
-              onClick={() => hasResults && onNavigate('results')}
-              disabled={!hasResults}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                currentScreen === 'results'
-                  ? 'border-sky-600 dark:border-sky-400 text-slate-900 dark:text-white'
-                  : hasResults
-                    ? 'border-transparent hover:text-slate-900 dark:hover:text-white'
-                    : 'border-transparent text-slate-300 dark:text-slate-600 cursor-not-allowed'
-              }`}
-            >
-              Results
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('report')}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                currentScreen === 'report'
+                isReportActive
                   ? 'border-sky-600 dark:border-sky-400 text-slate-900 dark:text-white'
                   : 'border-transparent hover:text-slate-900 dark:hover:text-white'
               }`}
@@ -182,13 +164,15 @@ export const TopNav: React.FC<TopNavProps> = ({
                 </>
               )}
             </button>
-            <button
-              type="button"
-              onClick={onStartNew}
-              className="px-3.5 py-2 text-xs sm:text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
-            >
-              New Check
-            </button>
+            {showNewCheck && (
+              <button
+                type="button"
+                onClick={onStartNew}
+                className="px-3.5 py-2 text-xs sm:text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+              >
+                New Check
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setConfirmSignOutOpen(true)}
@@ -205,32 +189,32 @@ export const TopNav: React.FC<TopNavProps> = ({
       {/* Mobile Bottom Tab Bar (Thumb Zone) */}
       <nav
         aria-label="Mobile navigation"
-        className="no-print md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center transition-colors"
+        className="no-print md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 items-center transition-colors"
       >
         <button
           type="button"
           onClick={() => onNavigate('body')}
           className={`flex flex-col items-center justify-center h-full text-[11px] font-medium transition-colors ${
-            currentScreen === 'body'
+            isCheckActive
               ? 'text-sky-700 dark:text-sky-400'
               : 'text-slate-500 dark:text-slate-400'
           }`}
         >
           <MapPin className="w-5 h-5 mb-0.5" />
-          <span className="whitespace-nowrap">Body</span>
+          <span className="whitespace-nowrap">Check</span>
         </button>
 
         <button
           type="button"
-          onClick={() => onNavigate('patient')}
+          onClick={() => onNavigate(hasResults ? 'results' : 'report')}
           className={`flex flex-col items-center justify-center h-full text-[11px] font-medium transition-colors ${
-            currentScreen === 'patient'
+            isReportActive
               ? 'text-sky-700 dark:text-sky-400'
               : 'text-slate-500 dark:text-slate-400'
           }`}
         >
-          <Activity className="w-5 h-5 mb-0.5" />
-          <span className="whitespace-nowrap">Symptoms</span>
+          <FileText className="w-5 h-5 mb-0.5" />
+          <span className="whitespace-nowrap">Report</span>
         </button>
 
         <button
@@ -243,20 +227,9 @@ export const TopNav: React.FC<TopNavProps> = ({
           }`}
         >
           <Clock className="w-5 h-5 mb-0.5" />
-          <span className="whitespace-nowrap">History</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate(hasResults ? 'results' : 'report')}
-          className={`flex flex-col items-center justify-center h-full text-[11px] font-medium transition-colors ${
-            currentScreen === 'results' || currentScreen === 'report'
-              ? 'text-sky-700 dark:text-sky-400'
-              : 'text-slate-500 dark:text-slate-400'
-          }`}
-        >
-          <FileText className="w-5 h-5 mb-0.5" />
-          <span className="whitespace-nowrap">Report</span>
+          <span className="whitespace-nowrap">
+            History{savedCount > 0 ? ` (${savedCount})` : ''}
+          </span>
         </button>
       </nav>
 

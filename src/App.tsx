@@ -488,11 +488,6 @@ export default function App() {
     setScreen('history');
   };
 
-  const handleStartFresh = () => {
-    resetActiveAssessmentState();
-    setScreen('body');
-  };
-
   const handleSignOut = async () => {
     if (session?.userId) {
       clearUserWorkspaceSnapshot(session.userId);
@@ -716,7 +711,6 @@ export default function App() {
           onOpenFullReport={() => setScreen('report')}
           onEditInputs={() => setScreen('patient')}
           onCloseAndSaveToHistory={handleCloseAndSaveToHistory}
-          onStartFresh={handleStartFresh}
         />
       )}
 
@@ -746,7 +740,6 @@ export default function App() {
             setScreen('report');
           }}
           onDeleteEntry={handleDeleteEntry}
-          onStartNew={handleStartNew}
         />
       )}
     </div>

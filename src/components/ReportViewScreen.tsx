@@ -116,35 +116,31 @@ export const ReportViewScreen: React.FC<ReportViewScreenProps> = ({
         )}
       </div>
 
-      {/* Saved Reports Selector if multiple exist */}
-      {savedEntries.length > 0 && (
-        <section className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
-          <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white mb-3">
-            Saved Reports ({savedEntries.length})
-          </h2>
-          <div className="flex flex-wrap gap-2">
-            {savedEntries.map((item) => {
-              const isActive = activeEntry?.id === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onSelectEntry(item)}
-                  className={`min-h-[40px] px-3 py-2 rounded-xl border text-left text-xs transition-colors ${
-                    isActive
-                      ? 'bg-sky-50 dark:bg-sky-950/60 border-sky-600 dark:border-sky-500 text-slate-900 dark:text-white font-semibold'
-                      : 'bg-white dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <span className="block">{item.title}</span>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                    {new Date(item.createdAt).toLocaleDateString()}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
+      {/* Compact report switcher when multiple saved reports exist */}
+      {savedEntries.length > 1 && (
+        <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3">
+          <label
+            htmlFor="report-switcher"
+            className="text-xs font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap"
+          >
+            Switch saved report ({savedEntries.length})
+          </label>
+          <select
+            id="report-switcher"
+            value={activeEntry?.id || ''}
+            onChange={(e) => {
+              const found = savedEntries.find((item) => item.id === e.target.value);
+              if (found) onSelectEntry(found);
+            }}
+            className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-sky-600 sm:max-w-sm w-full"
+          >
+            {savedEntries.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.title} — {new Date(item.createdAt).toLocaleDateString()}
+              </option>
+            ))}
+          </select>
+        </div>
       )}
 
       {/* Printable Report Content */}

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, Check, RotateCw, Search, X } from 'lucide-react';
+import { ArrowRight, Check, Search, X } from 'lucide-react';
 import {
   BODY_REGION_META,
   BODY_SUB_LOCATIONS,
@@ -164,23 +164,11 @@ export const BodySelectorScreen: React.FC<BodySelectorScreenProps> = ({
             onSelectRegion={handleSelectRegion}
           />
 
-          <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              Showing{' '}
-              {bodyView === 'front' ? 'anterior (front)' : 'posterior (back)'}{' '}
-              landmarks
-            </span>
-            <button
-              type="button"
-              onClick={() =>
-                onChangeBodyView(bodyView === 'front' ? 'back' : 'front')
-              }
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300 min-h-[36px] px-2 rounded-md"
-            >
-              <RotateCw className="w-3.5 h-3.5" />
-              <span>Flip Body</span>
-            </button>
-          </div>
+          <p className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 text-center">
+            Showing{' '}
+            {bodyView === 'front' ? 'anterior (front)' : 'posterior (back)'}{' '}
+            landmarks
+          </p>
         </section>
 
         {/* Right: Quick Find + Primary Regions + Grouped Specific Locations */}
@@ -260,18 +248,9 @@ export const BodySelectorScreen: React.FC<BodySelectorScreenProps> = ({
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6">
             {trimmedQuery ? (
               <>
-                <div className="flex items-baseline justify-between gap-2 mb-3">
-                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                    Matching Body Parts ({searchResults.length})
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => setPartSearch('')}
-                    className="text-xs font-medium text-sky-700 dark:text-sky-400 hover:underline"
-                  >
-                    Show all regions
-                  </button>
-                </div>
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white mb-3">
+                  Matching Body Parts ({searchResults.length})
+                </h2>
 
                 {searchResults.length === 0 ? (
                   <p className="text-sm text-slate-500 dark:text-slate-400 py-4">

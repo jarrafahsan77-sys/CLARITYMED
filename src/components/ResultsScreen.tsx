@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
-  FileText,
   HeartHandshake,
   HelpCircle,
   ShieldCheck,
@@ -52,7 +51,6 @@ interface ResultsScreenProps {
   onOpenFullReport: () => void;
   onEditInputs: () => void;
   onCloseAndSaveToHistory: () => void;
-  onStartFresh: () => void;
 }
 
 export const ResultsScreen: React.FC<ResultsScreenProps> = ({
@@ -61,7 +59,6 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
   onOpenFullReport,
   onEditInputs,
   onCloseAndSaveToHistory,
-  onStartFresh,
 }) => {
   const [activeTab, setActiveTab] = useState<'analysis' | 'guidance'>('analysis');
 
@@ -110,46 +107,25 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
 
       {/* Top Meta & Action Bar */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-7 shadow-sm">
-        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-          <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-300 text-xs font-semibold">
-              <ShieldCheck className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-              <span>Multi-Source Web &amp; Medical Literature Verification</span>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 pt-1">
-              <span>{formatBiologicalSexLabel(input.biologicalSex)}</span>
-              <span aria-hidden="true"> · </span>
-              <span>{BODY_REGION_META[input.region].label}</span>
-              <span aria-hidden="true"> · </span>
-              <span>{input.subLocationLabel}</span>
-              <span aria-hidden="true"> · </span>
-              <span>Duration: {formatOnsetLabel(input.onset)}</span>
-              <span aria-hidden="true"> · </span>
-              <span className="capitalize">{input.severity} severity</span>
-            </p>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tracking-tight">
-              Identified Disease &amp; Clinical Analysis
-            </h1>
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-300 text-xs font-semibold">
+            <ShieldCheck className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+            <span>Multi-Source Web &amp; Medical Literature Verification</span>
           </div>
-
-          <div className="flex flex-wrap gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onCloseAndSaveToHistory}
-              className="min-h-[44px] px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 border border-transparent dark:border-slate-700 text-white rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs transition-colors"
-            >
-              <Clock className="w-4 h-4 text-sky-400" />
-              <span>Close &amp; Save to History</span>
-            </button>
-            <button
-              type="button"
-              onClick={onOpenFullReport}
-              className="min-h-[44px] px-3.5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs transition-colors"
-            >
-              <FileText className="w-4 h-4" />
-              <span>Export Summary</span>
-            </button>
-          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 pt-1">
+            <span>{formatBiologicalSexLabel(input.biologicalSex)}</span>
+            <span aria-hidden="true"> · </span>
+            <span>{BODY_REGION_META[input.region].label}</span>
+            <span aria-hidden="true"> · </span>
+            <span>{input.subLocationLabel}</span>
+            <span aria-hidden="true"> · </span>
+            <span>Duration: {formatOnsetLabel(input.onset)}</span>
+            <span aria-hidden="true"> · </span>
+            <span className="capitalize">{input.severity} severity</span>
+          </p>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tracking-tight">
+            Identified Disease &amp; Clinical Analysis
+          </h1>
         </div>
 
         {/* Overview summary */}
@@ -768,27 +744,19 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
         <div className="flex flex-wrap gap-2.5 w-full sm:w-auto">
           <button
             type="button"
-            onClick={onCloseAndSaveToHistory}
-            className="w-full sm:w-auto min-h-[48px] px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition-colors"
-          >
-            <Clock className="w-4 h-4 text-sky-400" />
-            <span>Save &amp; Return to History</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onStartFresh}
-            className="w-full sm:w-auto min-h-[48px] px-5 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium text-slate-800 dark:text-slate-200 transition-colors"
-          >
-            Start New Assessment
-          </button>
-
-          <button
-            type="button"
             onClick={onEditInputs}
             className="w-full sm:w-auto min-h-[48px] px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium text-slate-700 dark:text-slate-200 transition-colors"
           >
             Edit Symptoms
+          </button>
+
+          <button
+            type="button"
+            onClick={onCloseAndSaveToHistory}
+            className="w-full sm:w-auto min-h-[48px] px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition-colors"
+          >
+            <Clock className="w-4 h-4 text-sky-400" />
+            <span>Save &amp; View History</span>
           </button>
         </div>
 

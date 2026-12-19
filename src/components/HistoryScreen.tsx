@@ -5,7 +5,6 @@ import {
   FileDown,
   FileText,
   Lock,
-  Plus,
   Trash2,
 } from 'lucide-react';
 import { BODY_REGION_META } from '../data/medicalCatalog';
@@ -21,7 +20,6 @@ interface HistoryScreenProps {
   session: AuthSession;
   onOpenReport: (entry: StoredHealthReport) => void;
   onDeleteEntry: (id: string) => Promise<void>;
-  onStartNew: () => void;
 }
 
 export const HistoryScreen: React.FC<HistoryScreenProps> = ({
@@ -29,7 +27,6 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   session,
   onOpenReport,
   onDeleteEntry,
-  onStartNew,
 }) => {
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
   const [regionFilter, setRegionFilter] = useState<'all' | BodyRegion>('all');
@@ -68,27 +65,16 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
 
   return (
     <main className="max-w-5xl mx-auto px-4 sm:px-6 pt-6 pb-24 md:pb-14 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
-        <div>
-          <p className="text-xs font-medium text-teal-700 dark:text-teal-400 mb-1">
-            Chronological Assessment Log
-          </p>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tracking-tight">
-            Assessment History
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Review saved assessments, export any report as a PDF, or remove individual records at any time.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={onStartNew}
-          className="min-h-[44px] px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>New Assessment</span>
-        </button>
+      <div>
+        <p className="text-xs font-medium text-teal-700 dark:text-teal-400 mb-1">
+          Chronological Assessment Log
+        </p>
+        <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tracking-tight">
+          Assessment History
+        </h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+          Review saved assessments, export any report as a PDF, or remove individual records at any time.
+        </p>
       </div>
 
       {/* Privacy & Storage Notice */}
